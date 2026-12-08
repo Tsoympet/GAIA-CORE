@@ -3,6 +3,10 @@
 Records and their hashed n-gram vectors live in one SQLite file. Search still
 uses uncalibrated cosine similarity over those stored vectors. No weights are
 downloaded, and the scores are not probabilities or confidence.
+
+Opening the file rewrites a stored vector when it disagrees with the current
+embedding of that row's note text. ASCII notes already match, so their stored
+bytes stay in place. Record ids, scopes, and metadata are not rewritten.
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from gaia.memory.indexer import simple_embedding
 from gaia.memory.scoped import MemoryRecord, MemoryScope
 from gaia.memory.vector_store import VectorDocument, VectorSearchResult, VectorStore, cosine
 
@@ -168,6 +173,7 @@ class SQLiteVectorIndex(VectorStore):
 
     def _load(self) -> None:
         with self._connect() as connection:
+            upgrade_legacy_vectors(connection)
             record_rows = connection.execute(
                 """
                 SELECT record_id, scope, owner_id, content, metadata_json, created_at
@@ -225,3 +231,36 @@ def _embedding_from_json(raw: str) -> list[float]:
     if not all(isinstance(item, int | float) for item in loaded):
         raise ValueError("stored embedding is not a float vector")
     return [float(item) for item in loaded]
+
+
+def upgrade_legacy_vectors(connection: sqlite3.Connection) -> int:
+    """Rewrite stored vectors that differ from the current embedding of their text.
+
+    The comparison uses the note text stored on the vector row. A row is
+    updated only when that embedding is not ``simple_embedding(text)``.
+    ASCII notes already match, so their embedding bytes are left untouched.
+    Each change is an in-place update of ``embedding_json`` and does not
+    insert a row or alter the document id.
+    """
+    rows = connection.execute(
+        """
+        SELECT document_id, text, embedding_json
+        FROM phase4_vectors
+        """
+    ).fetchall()
+    updated = 0
+    for row in rows:
+        text = str(row["text"])
+        current = simple_embedding(text)
+        if _embedding_from_json(str(row["embedding_json"])) == current:
+            continue
+        connection.execute(
+            """
+            UPDATE phase4_vectors
+            SET embedding_json = ?
+            WHERE document_id = ?
+            """,
+            (json.dumps(current), str(row["document_id"])),
+        )
+        updated += 1
+    return updated
