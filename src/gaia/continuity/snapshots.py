@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from gaia.continuity.codec import canonical_json, sha256_text
+from gaia.continuity.errors import ContinuityIntegrityError
 from gaia.continuity.records import ProcessSnapshot, RepositorySnapshot
 from gaia.continuity.redaction import is_sensitive_key
 
@@ -120,9 +122,22 @@ def observe_repository(root: Path | None) -> RepositoryObservation:
             note="not a git worktree",
             captured_at=captured_at,
         )
-    head = _git(resolved, "rev-parse", "HEAD")
-    branch = _git(resolved, "rev-parse", "--abbrev-ref", "HEAD")
-    status = _git(resolved, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
+    try:
+        head = _git(resolved, "rev-parse", "HEAD")
+        branch = _git(resolved, "rev-parse", "--abbrev-ref", "HEAD")
+        status = _git(resolved, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return RepositoryObservation(
+            repository_root=str(resolved),
+            note="incomplete git observation",
+            captured_at=captured_at,
+        )
+    if status.returncode or (head.returncode == 0 and branch.returncode):
+        return RepositoryObservation(
+            repository_root=str(resolved),
+            note="incomplete git observation",
+            captured_at=captured_at,
+        )
     branch_name = branch.stdout.strip()
     detached = branch_name == "HEAD" or branch.returncode != 0
     paths = _changed_paths(status.stdout)
@@ -240,7 +255,7 @@ def compare_environment(
                 "model configuration differs from the checkpoint observation; "
                 "resume does not switch models"
             )
-        elif recorded_process.tool_policy_sha256 != live_process.tool_policy_sha256:
+        if recorded_process.tool_policy_sha256 != live_process.tool_policy_sha256:
             policy_changed = True
             notes.append(
                 "tool policy differs from the checkpoint observation; "
@@ -259,6 +274,50 @@ def compare_environment(
         switches_model=switches_model,
         notes=notes,
     )
+
+
+def check_migration_observations(
+    recorded_repository: RepositorySnapshot,
+    recorded_process: ProcessSnapshot,
+    live_repository: RepositoryObservation,
+    live_process: ProcessObservation,
+) -> None:
+    """Verify the observable *non-model* environment for explicit migration.
+
+    A changed-path digest is not a content digest. Even matching dirty path
+    lists cannot establish a model-only change. Process identity can change
+    across restart; neither the PID nor nonce authorizes execution.
+    """
+    recorded = repository_section(recorded_repository)
+    live = live_repository.model_dump(mode="json")
+    for fields in (recorded, live):
+        fields.pop("captured_at")
+    if recorded != live or live_repository.modifies_worktree:
+        raise ContinuityIntegrityError("repository observation changed or cannot be rechecked")
+    if not live_repository.available:
+        absent = observe_repository(None).model_dump(mode="json", exclude={"captured_at"})
+        if live != absent:
+            raise ContinuityIntegrityError("configured repository could not be observed")
+    elif (
+        not live_repository.head_commit
+        or live_repository.dirty
+        or live_repository.changed_path_count != 0
+        or live_repository.changed_paths_sha256 != sha256_text(canonical_json([]))
+    ):
+        raise ContinuityIntegrityError("model migration requires a clean observed Git revision")
+    for process in (recorded_process, live_process):
+        if (
+            not process.model_id.strip()
+            or not re.fullmatch(r"[a-f0-9]{64}", process.model_configuration_sha256)
+            or not re.fullmatch(r"[a-f0-9]{64}", process.tool_policy_sha256)
+            or process.resumes_process
+            or process.switches_model
+        ):
+            raise ContinuityIntegrityError("missing or invalid model or policy observation")
+    if recorded_process.tool_policy_sha256 != live_process.tool_policy_sha256:
+        raise ContinuityIntegrityError("tool policy changed; cannot migrate model")
+    if recorded_process.python_version != live_process.python_version:
+        raise ContinuityIntegrityError("Python version changed; cannot migrate model")
 
 
 def redact_repository_path(path: str) -> str:

@@ -14,9 +14,11 @@ from pydantic import BaseModel, Field
 from gaia.agents.agent_registry import AgentRegistry, create_default_agent_registry
 from gaia.capabilities.capability_router import CapabilityRouter, create_default_capability_router
 from gaia.continuity.journal import ContinuityJournal
+from gaia.continuity.records import Checkpoint
 from gaia.continuity.store import ContinuityStore
 from gaia.core.event_bus import EventBus
 from gaia.core.session import Session, SessionManager
+from gaia.kernel.checkpoint_restore import finish_projection, require_migration_projection, rollback
 from gaia.kernel.config import KernelConfig, load_kernel_config
 from gaia.kernel.kernel import CognitiveKernel, create_cognitive_kernel
 from gaia.kernel.resource_budget import ResourceBudget
@@ -146,6 +148,25 @@ class GaiaRuntime(BaseModel):
             return session
         return journal.remember_session(session)
 
+    def rollback_checkpoint(
+        self, checkpoint_id: str, *, expected_head_id: str | None = None
+    ) -> Checkpoint:
+        """Restore journal and kernel together, without restoring session authority."""
+        cp = rollback(self.kernel, checkpoint_id, expected_head_id)
+        self._refresh_journal_sessions()
+        return cp
+
+    def finish_pending_restore(self) -> None:
+        """Complete an already authorized restore before serving a subsequent request."""
+        if self.kernel.projection_incomplete and finish_projection(self.kernel):
+            self._refresh_journal_sessions()
+
+    def _refresh_journal_sessions(self) -> None:
+        assert self.kernel.continuity is not None
+        # Sessions created after the checkpoint are intentionally not erased.
+        for session in self.kernel.continuity.store.list_sessions():
+            self.sessions.remember(session)
+
 
 def create_runtime(
     config_dir: Path | str = Path("config"),
@@ -249,6 +270,10 @@ def create_runtime(
         organism=organism,
     )
     if continuity is not None:
+        continuity.runtime_environment = lambda: _continuity_environment(
+            runtime.model_catalog, kernel.policy.security_policy
+        )
+        continuity.migration_guard = lambda: require_migration_projection(kernel)
         for persisted in continuity.store.list_sessions():
             if runtime.sessions.get(persisted.id) is None:
                 runtime.sessions.remember(persisted)

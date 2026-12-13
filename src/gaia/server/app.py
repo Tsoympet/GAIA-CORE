@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -22,6 +23,18 @@ from gaia.server.deps import GaiaServices, get_services
 from gaia.server.routes import ROUTERS
 
 logger = logging.getLogger(__name__)
+
+
+async def _finish_pending_restore(request: Request) -> None:
+    """Don't serve stale kernel state if the previous mirror commit failed."""
+    if not (
+        request.url.path.startswith("/kernel/") or request.url.path in {"/tasks", "/runtime/status"}
+    ):
+        return
+    try:
+        request.app.state.runtime.finish_pending_restore()
+    except (RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
+        raise HTTPException(503, "pending kernel restore projection could not complete") from exc
 
 
 class TaskResponse(BaseModel):
@@ -65,7 +78,9 @@ def create_app(
     keeps that store in memory.
     """
     runtime = runtime or create_runtime(config_dir=Path("config"))
-    app = FastAPI(title="GAIA Core Runtime", version="0.1.0")
+    app = FastAPI(
+        title="GAIA Core Runtime", version="0.1.0", dependencies=[Depends(_finish_pending_restore)]
+    )
     # The packaged desktop UI is served by Tauri, not the Vite dev proxy.
     app.add_middleware(
         CORSMiddleware,

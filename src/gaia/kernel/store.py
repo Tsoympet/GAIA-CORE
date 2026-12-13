@@ -13,6 +13,9 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
+from gaia.continuity.codec import canonical_json, sha256_text
+from gaia.continuity.errors import ContinuityIntegrityError
+from gaia.kernel.context_manager import WorkingContext
 from gaia.kernel.goal_manager import Goal, GoalStatus
 
 SCHEMA_VERSION = 1
@@ -65,6 +68,10 @@ class KernelStore:
 
     def upsert_goal(self, goal: Goal) -> None:
         """Insert or update a goal record."""
+        with self._connect_ctx() as connection:
+            self._upsert_on(connection, goal)
+
+    def _upsert_on(self, connection: sqlite3.Connection, goal: Goal) -> None:
         payload = (
             goal.id,
             goal.objective,
@@ -78,9 +85,8 @@ class KernelStore:
             json.dumps(goal.metadata),
             goal.error,
         )
-        with self._connect_ctx() as connection:
-            connection.execute(
-                """
+        connection.execute(
+            """
                 INSERT INTO goals (
                     goal_id, objective, session_id, status, capabilities_json,
                     parent_goal_id, created_at, updated_at, completed_at,
@@ -97,8 +103,88 @@ class KernelStore:
                     metadata_json = excluded.metadata_json,
                     error = excluded.error
                 """,
-                payload,
+            payload,
+        )
+
+    def _projection_hash(self, connection: sqlite3.Connection) -> str:
+        goals = [
+            self._goal_from_row(row).model_dump(mode="json")
+            for row in connection.execute("SELECT * FROM goals ORDER BY goal_id")
+        ]
+        return sha256_text(
+            canonical_json(
+                [
+                    goals,
+                    {
+                        row[0]: json.loads(row[1])
+                        for row in connection.execute("SELECT goal_id, snapshot_json FROM contexts")
+                    },
+                    {
+                        row[0]: json.loads(row[1])
+                        for row in connection.execute("SELECT goal_id, budget_json FROM budgets")
+                    },
+                ]
             )
+        )
+
+    def projection_hash(self) -> str:
+        """Identity of the data a rollback can replace (not the event ledger)."""
+        with self._connect_ctx() as connection:
+            connection.execute("BEGIN")
+            return self._projection_hash(connection)
+
+    def project_restore(
+        self,
+        goals: list[Goal],
+        contexts: list[WorkingContext],
+        budgets: dict[str, dict[str, Any]],
+        *,
+        expected_before: str,
+    ) -> None:
+        """Replace the live projection atomically, retaining events of surviving goals."""
+        ids = {g.id for g in goals}
+        with self._connect_ctx() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            before = self._projection_hash(connection)
+            after = sha256_text(
+                canonical_json(
+                    [
+                        [g.model_dump(mode="json") for g in sorted(goals, key=lambda g: g.id)],
+                        {c.goal_id: c.model_dump(mode="json") for c in contexts},
+                        budgets,
+                    ]
+                )
+            )
+            if before == after:
+                return
+            if before != expected_before and not (
+                self._memory and before == sha256_text(canonical_json([[], {}, {}]))
+            ):
+                raise ContinuityIntegrityError("live kernel changed since restore was admitted")
+            for row in connection.execute("SELECT goal_id FROM goals").fetchall():
+                if row[0] not in ids:
+                    connection.execute("DELETE FROM kernel_events WHERE goal_id = ?", (row[0],))
+                    connection.execute("DELETE FROM goals WHERE goal_id = ?", (row[0],))
+            connection.execute("DELETE FROM contexts")
+            connection.execute("DELETE FROM budgets")
+            for goal in goals:
+                self._upsert_on(connection, goal)
+            for context in contexts:
+                connection.execute(
+                    "INSERT INTO contexts (goal_id, session_id, snapshot_json, updated_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (
+                        context.goal_id,
+                        context.session_id,
+                        context.model_dump_json(),
+                        context.updated_at.isoformat(),
+                    ),
+                )
+            for goal_id, budget in budgets.items():
+                connection.execute(
+                    "INSERT INTO budgets (goal_id, budget_json, updated_at) VALUES (?, ?, ?)",
+                    (goal_id, json.dumps(budget), budget["updated_at"]),
+                )
 
     def get_goal(self, goal_id: str) -> Goal | None:
         """Load one goal by id."""

@@ -18,6 +18,7 @@ from gaia.continuity.errors import ContinuityIntegrityError, ContinuityLockedErr
 from gaia.continuity.records import (
     ApprovalEvent,
     Checkpoint,
+    ModelMigration,
     ProcessSnapshot,
     QuarantineRecord,
     RecoveryReport,
@@ -26,9 +27,25 @@ from gaia.continuity.records import (
     WorkBranch,
 )
 from gaia.continuity.redaction import is_sensitive_key, redact_mapping, redact_value
-from gaia.continuity.schema import DROP_V1, DROP_V3, MIGRATION_V1, MIGRATION_V2, MIGRATION_V3
+from gaia.continuity.schema import (
+    DROP_V1,
+    DROP_V3,
+    DROP_V4,
+    MIGRATION_V1,
+    MIGRATION_V2,
+    MIGRATION_V3,
+    MIGRATION_V4,
+    MIGRATION_V5,
+)
 from gaia.continuity.schema import SCHEMA_VERSION as SCHEMA_VERSION
-from gaia.continuity.snapshots import ProcessObservation, RepositoryObservation
+from gaia.continuity.snapshots import (
+    ProcessObservation,
+    RepositoryObservation,
+    check_migration_observations,
+    process_section,
+    repository_section,
+)
+from gaia.continuity.task_binding import task_bindings
 from gaia.continuity.task_state import (
     UNSAFE_RECOVERY_STATES,
     TaskState,
@@ -146,6 +163,14 @@ class ContinuityStore:
                 self._record_migration(connection, 3, "repository_process_snapshots")
                 self._backfill_environment_snapshots(connection)
                 current = 3
+            if current < 4:
+                _execute_sql_script(connection, MIGRATION_V4)
+                self._record_migration(connection, 4, "model_migration")
+                current = 4
+            if current < 5:
+                _execute_sql_script(connection, MIGRATION_V5)
+                self._record_migration(connection, 5, "verified_restore_projection")
+                current = 5
             if current > SCHEMA_VERSION:
                 raise ContinuityIntegrityError(
                     f"continuity schema {current} is newer than this build ({SCHEMA_VERSION})"
@@ -210,6 +235,9 @@ class ContinuityStore:
             changed += _reseal_column(
                 connection, self.cipher, "process_snapshots", "snapshot_id", "note"
             )
+            changed += _reseal_column(
+                connection, self.cipher, "model_migrations", "migration_id", "reason"
+            )
         return changed
 
     def _seal(self, plaintext: str) -> str:
@@ -243,6 +271,14 @@ class ContinuityStore:
                     "schema rollback would drop published continuity history; "
                     "export an audit bundle and pass force=True"
                 )
+            if current >= 5 and target <= 4:
+                if connection.execute("SELECT 1 FROM restore_projection").fetchone():
+                    raise ContinuityIntegrityError("cannot downgrade during restore projection")
+                connection.execute("DROP TABLE restore_projection")
+                connection.execute("DELETE FROM schema_migrations WHERE version >= 5")
+            if current >= 4 and target <= 3:
+                _execute_sql_script(connection, DROP_V4)
+                connection.execute("DELETE FROM schema_migrations WHERE version >= 4")
             if current >= 3 and target <= 2:
                 _execute_sql_script(connection, DROP_V3)
                 connection.execute("DELETE FROM schema_migrations WHERE version >= 3")
@@ -589,42 +625,68 @@ class ContinuityStore:
         """
         self._ensure_lock()
         with self._transaction() as connection:
-            payload = self._snapshot_on(connection)
-            if repository is not None:
-                _reject_repository_claim(repository)
-                payload["repository"] = repository.model_dump(mode="json")
-            if process is not None:
-                _reject_process_claim(process)
-                payload["process"] = process.model_dump(mode="json")
-            payload_json = canonical_json(payload)
-            digest = sha256_text(payload_json)
-            previous = self._latest_published_on(connection)
-            previous_hash = GENESIS_HASH if previous is None else previous.payload_sha256
-            parent_id = parent_checkpoint_id
-            if parent_id is None and previous is not None:
-                parent_id = previous.checkpoint_id
-            checkpoint = Checkpoint(
-                checkpoint_id=str(uuid4()),
-                parent_checkpoint_id=parent_id,
-                schema_version=SCHEMA_VERSION,
+            checkpoint = self._publish_on(
+                connection,
                 reason=reason,
-                payload_sha256=digest,
-                previous_hash=previous_hash,
-                publication="draft",
-                created_at=_now(),
                 kernel_id=kernel_id,
-                payload_json=payload_json,
+                parent_checkpoint_id=parent_checkpoint_id,
+                repository=repository,
+                process=process,
             )
-            if sha256_text(payload_json) != checkpoint.payload_sha256:
-                raise ContinuityIntegrityError("checkpoint hash did not match its payload")
-            checkpoint.publication = "published"
-            self._insert_checkpoint(connection, checkpoint)
-            if repository is not None:
-                self._insert_repository_snapshot(connection, checkpoint.checkpoint_id, repository)
-            if process is not None:
-                self._insert_process_snapshot(connection, checkpoint.checkpoint_id, process)
         if self.checkpoint_witness is not None:
             self.checkpoint_witness(checkpoint)
+        return checkpoint
+
+    def _publish_on(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        reason: str,
+        kernel_id: str,
+        parent_checkpoint_id: str | None = None,
+        repository: RepositoryObservation | None = None,
+        process: ProcessObservation | None = None,
+        restore_receipt: dict[str, Any] | None = None,
+        migration: ModelMigration | None = None,
+        migration_source: Checkpoint | None = None,
+    ) -> Checkpoint:
+        payload = self._snapshot_on(connection)
+        if repository is not None:
+            _reject_repository_claim(repository)
+            payload["repository"] = repository.model_dump(mode="json")
+        if process is not None:
+            _reject_process_claim(process)
+            payload["process"] = process.model_dump(mode="json")
+        if restore_receipt is not None:
+            payload["restore"] = restore_receipt
+        if migration is not None:
+            if migration_source is None or migration_source.checkpoint_id != parent_checkpoint_id:
+                raise ContinuityIntegrityError("migration must identify its verified parent")
+            payload["model_migration"] = {
+                **migration.model_dump(mode="json"),
+                "from_checkpoint_sha256": migration_source.payload_sha256,
+            }
+        payload_json = canonical_json(payload)
+        previous = self._latest_published_on(connection)
+        checkpoint = Checkpoint(
+            checkpoint_id=migration.to_checkpoint_id if migration else str(uuid4()),
+            parent_checkpoint_id=parent_checkpoint_id or (
+                previous.checkpoint_id if previous else None
+            ),
+            schema_version=SCHEMA_VERSION,
+            reason=reason,
+            payload_sha256=sha256_text(payload_json),
+            previous_hash=previous.payload_sha256 if previous else GENESIS_HASH,
+            publication="published",
+            created_at=_now(),
+            kernel_id=kernel_id,
+            payload_json=payload_json,
+        )
+        self._insert_checkpoint(connection, checkpoint)
+        if repository is not None:
+            self._insert_repository_snapshot(connection, checkpoint.checkpoint_id, repository)
+        if process is not None:
+            self._insert_process_snapshot(connection, checkpoint.checkpoint_id, process)
         return checkpoint
 
     def list_checkpoints(self, *, publication: str | None = "published") -> list[Checkpoint]:
@@ -721,58 +783,436 @@ class ContinuityStore:
                 return full
         return None
 
-    def rollback_to(self, checkpoint_id: str, *, kernel_id: str = "rollback") -> Checkpoint:
-        """Restore live rows from a verified checkpoint, then publish that restoration.
+    def list_model_migrations(self) -> list[ModelMigration]:
+        """Return historical automatic and explicit operator audit records."""
+        self.migrate()
+        with self._read() as connection:
+            return [
+                self._model_migration_from_row(row)
+                for row in connection.execute(
+                    "SELECT * FROM model_migrations ORDER BY created_at, rowid"
+                )
+            ]
 
-        In-flight and approved states inside the snapshot are normalized so a
-        rollback cannot resume execution or revive an approval.
+    def task_environment_checkpoint(self, goal_id: str) -> Checkpoint:
+        """Verify the chain and locate the task's original or explicitly migrated basis."""
+        with self._read() as db:
+            db.execute("BEGIN")
+            if not self._chain_ok(db):
+                raise ContinuityIntegrityError("checkpoint chain failed integrity verification")
+            task = self._get_task_by_goal_on(db, goal_id)
+            if task is None:
+                raise ContinuityIntegrityError("task has no journal binding")
+            cp = task_bindings(self, db, {task.task_id})[task.task_id]
+            payload = json_object(cp.payload_json or "")
+            if (
+                not 3 <= cp.schema_version <= SCHEMA_VERSION
+                or type(payload.get("schema_version")) is not int
+                or payload["schema_version"] != cp.schema_version
+                or not isinstance(payload.get("repository"), dict)
+                or not isinstance(payload.get("process"), dict)
+            ):
+                raise ContinuityIntegrityError("task lacks a verified environment revision")
+            return cp
+
+    def _require_bound_environment(
+        self,
+        db: sqlite3.Connection,
+        ids: set[str],
+        repository: RepositoryObservation,
+        process: ProcessObservation,
+        model_id: str,
+        model_digest: str,
+    ) -> None:
+        anchors = task_bindings(self, db, ids)
+        for cp in {c.checkpoint_id: c for c in anchors.values()}.values():
+            saved = self._migration_process_on(
+                db, cp, json_object(cp.payload_json or ""), repository, process
+            )
+            if (saved.model_id, saved.model_configuration_sha256) != (model_id, model_digest):
+                raise ContinuityIntegrityError("task model binding differs from the checkpoint")
+
+    def _model_migration_from_row(self, row: sqlite3.Row) -> ModelMigration:
+        if row["automatic"] not in (0, 1) or row["executes_task"] != 0:
+            raise ContinuityIntegrityError("invalid model migration audit flags")
+        return ModelMigration.model_validate(dict(row) | {"reason": self._open(row["reason"])})
+
+    def _migration_index_on(
+        self, connection: sqlite3.Connection, checkpoint: Checkpoint, payload: dict[str, Any]
+    ) -> ModelMigration | None:
+        """Verify the index. The automatic flag distinguishes history from operator intent."""
+        rows = connection.execute(
+            "SELECT * FROM model_migrations WHERE to_checkpoint_id = ?", (checkpoint.checkpoint_id,)
+        ).fetchall()
+        section = payload.get("model_migration")
+        if not rows and section is None:
+            return None
+        if len(rows) != 1 or not isinstance(section, dict):
+            raise ContinuityIntegrityError("model migration index does not match checkpoint")
+        record = self._model_migration_from_row(rows[0])
+        parent = connection.execute(
+            "SELECT payload_sha256, payload_json FROM checkpoints WHERE checkpoint_id = ? "
+            "AND publication = 'published'",
+            (record.from_checkpoint_id,),
+        ).fetchone()
+        if parent is None:
+            raise ContinuityIntegrityError("model migration parent is not published")
+        observed_from = json_object(self._open(parent["payload_json"])).get("process")
+        observed_to = payload.get("process")
+        expected = record.model_dump(mode="json")
+        if record.automatic:
+            # acaf5a8 did not hash the reason, timestamp, or parent digest.
+            del expected["reason"], expected["created_at"]
+        else:
+            expected["from_checkpoint_sha256"] = parent["payload_sha256"]
+        if (
+            checkpoint.parent_checkpoint_id != record.from_checkpoint_id
+            or not isinstance(observed_from, dict)
+            or not isinstance(observed_to, dict)
+            or observed_from.get("model_id") != record.from_model_id
+            or observed_from.get("model_configuration_sha256")
+            != record.from_model_configuration_sha256
+            or observed_to.get("model_id") != record.to_model_id
+            or observed_to.get("model_configuration_sha256") != record.to_model_configuration_sha256
+            or canonical_json(section) != canonical_json(expected)
+        ):
+            raise ContinuityIntegrityError("model migration index or parent does not match payload")
+        return record
+
+    def _migration_anchor_on(
+        self,
+        connection: sqlite3.Connection,
+        checkpoint: Checkpoint,
+        live: dict[str, Any],
+        repository: RepositoryObservation,
+        process: ProcessObservation,
+    ) -> tuple[ProcessSnapshot, ModelMigration | None]:
+        """Verify live journal rows and the authoritative observations for a migration."""
+        payload = json_object(checkpoint.payload_json or "")
+        if (
+            not 3 <= checkpoint.schema_version <= SCHEMA_VERSION
+            or type(payload.get("schema_version")) is not int
+            or payload.get("schema_version") != checkpoint.schema_version
+            or canonical_json({k: payload.get(k) for k in live}) != canonical_json(live)
+        ):
+            raise ContinuityIntegrityError("live journal state does not match checkpoint")
+        return (
+            self._migration_process_on(connection, checkpoint, payload, repository, process),
+            self._migration_index_on(connection, checkpoint, payload),
+        )
+
+    def _migration_process_on(
+        self,
+        connection: sqlite3.Connection,
+        checkpoint: Checkpoint,
+        payload: dict[str, Any],
+        repository: RepositoryObservation,
+        process: ProcessObservation,
+    ) -> ProcessSnapshot:
+        """Check observation indexes and non-model drift (also used by rollback)."""
+        key = (checkpoint.checkpoint_id,)
+        repos = connection.execute(
+            "SELECT * FROM repository_snapshots WHERE checkpoint_id = ?", key
+        ).fetchall()
+        processes = connection.execute(
+            "SELECT * FROM process_snapshots WHERE checkpoint_id = ?", key
+        ).fetchall()
+        if len(repos) != 1 or len(processes) != 1:
+            raise ContinuityIntegrityError("missing or ambiguous environment snapshot index")
+        recorded_repository = self._repository_from_row(repos[0])
+        recorded_process = self._process_from_row(processes[0])
+        repo_flags = ("available", "detached", "dirty", "changed_paths_truncated")
+        if (
+            repos[0]["modifies_worktree"]
+            or processes[0]["resumes_process"]
+            or processes[0]["switches_model"]
+            or any(repos[0][key] not in (0, 1) for key in repo_flags)
+            or json.loads(self._open(repos[0]["changed_paths_json"]))
+            != recorded_repository.changed_paths
+            or recorded_process.kernel_id != checkpoint.kernel_id
+            or canonical_json(repository_section(recorded_repository))
+            != canonical_json(payload.get("repository"))
+            or canonical_json(process_section(recorded_process))
+            != canonical_json(payload.get("process"))
+        ):
+            raise ContinuityIntegrityError("environment snapshot index does not match payload")
+        check_migration_observations(recorded_repository, recorded_process, repository, process)
+        return recorded_process
+
+    def migrate_model(
+        self,
+        from_checkpoint_id: str,
+        *,
+        repository: RepositoryObservation,
+        process: ProcessObservation,
+    ) -> tuple[ModelMigration, Checkpoint | None]:
+        """Publish only a checked model change; an exact retry returns the prior receipt.
+
+        Hold the SQLite writer transaction across comparison, publication and
+        indexing. The snapshot of live rows is authoritative, not the latest
+        published id (live rows can change without a checkpoint).
         """
-        checkpoint = self.get_checkpoint(checkpoint_id)
-        if checkpoint is None or checkpoint.publication != "published":
-            raise ContinuityIntegrityError(
-                f"checkpoint is not a published snapshot: {checkpoint_id}"
-            )
-        if not self.verify_checkpoint(checkpoint_id):
-            raise ContinuityIntegrityError(
-                f"checkpoint failed integrity verification: {checkpoint_id}"
-            )
-        if checkpoint.payload_json is None:
-            raise ContinuityIntegrityError("checkpoint payload is missing")
-        payload = json_object(checkpoint.payload_json)
         self._ensure_lock()
         with self._transaction() as connection:
+            if connection.execute("SELECT 1 FROM restore_projection").fetchone():
+                raise ContinuityIntegrityError("cannot migrate during restore projection")
+            if not self._chain_ok(connection):
+                raise ContinuityIntegrityError("published checkpoint chain failed verification")
+            latest = source = None
+            for row in reversed(self._published_rows(connection)):
+                cp = self._checkpoint_from_row(row, include_payload=True)
+                payload = json_object(cp.payload_json or "")
+                if latest is None and ("repository" in payload or "process" in payload):
+                    latest = cp
+                if cp.checkpoint_id == from_checkpoint_id:
+                    source = cp
+                    break
+            if source is None or latest is None:
+                raise ContinuityIntegrityError("published environment checkpoint required")
+            live = self._snapshot_on(connection)
+            if any(g["status"] == GoalStatus.ACTIVE for g in live["goals"]) or any(
+                t["state"] not in _STABLE_TASK_STATES for t in live["task_runs"]
+            ):
+                raise ContinuityIntegrityError("cannot migrate while a run is active")
+            del live["schema_version"]
+            original, _ = self._migration_anchor_on(connection, source, live, repository, process)
+            if latest.checkpoint_id != from_checkpoint_id:
+                # Only the exact latest migration may be acknowledged again.
+                # A v4 automatic observation can be explicitly confirmed for
+                # unfinished work, but cannot itself act as an operator receipt.
+                target, prior = self._migration_anchor_on(
+                    connection, latest, live, repository, process
+                )
+                if (
+                    prior is None
+                    or prior.from_checkpoint_id != from_checkpoint_id
+                    or (prior.from_model_id, prior.from_model_configuration_sha256)
+                    != (original.model_id, original.model_configuration_sha256)
+                    or (prior.to_model_id, prior.to_model_configuration_sha256)
+                    != (process.model_id, process.model_configuration_sha256)
+                    or (target.model_id, target.model_configuration_sha256)
+                    != (process.model_id, process.model_configuration_sha256)
+                ):
+                    raise ContinuityIntegrityError("source is not the latest environment")
+                if not prior.automatic:
+                    return prior, None
+                if not any(t["state"] in {"interrupted", "waiting_for_user"}
+                           for t in live["task_runs"]):
+                    raise ContinuityIntegrityError("source is not the latest environment")
+            if (original.model_id, original.model_configuration_sha256) == (
+                process.model_id,
+                process.model_configuration_sha256,
+            ):
+                raise ContinuityIntegrityError("model observation has not changed")
+            self._require_bound_environment(
+                connection,
+                {
+                    t["task_id"]
+                    for t in live["task_runs"]
+                    if t["state"] in {"waiting_for_user", "interrupted"}
+                },
+                repository,
+                process,
+                original.model_id,
+                original.model_configuration_sha256,
+            )
+            record = ModelMigration(
+                migration_id=str(uuid4()),
+                from_checkpoint_id=from_checkpoint_id,
+                to_checkpoint_id=str(uuid4()),
+                from_model_id=original.model_id,
+                to_model_id=process.model_id,
+                from_model_configuration_sha256=original.model_configuration_sha256,
+                to_model_configuration_sha256=process.model_configuration_sha256,
+                reason="operator recorded the current model observation",
+                automatic=False,
+                executes_task=False,
+                created_at=_now(),
+            )
+            child = self._publish_on(
+                connection,
+                reason="model_migration",
+                kernel_id=process.kernel_id,
+                parent_checkpoint_id=from_checkpoint_id,
+                repository=repository,
+                process=process,
+                migration=record,
+                migration_source=source,
+            )
+            connection.execute(
+                """
+                INSERT INTO model_migrations (
+                    migration_id, from_checkpoint_id, to_checkpoint_id, from_model_id, to_model_id,
+                    from_model_configuration_sha256, to_model_configuration_sha256, reason,
+                    automatic, executes_task, created_at
+                ) VALUES (:migration_id, :from_checkpoint_id, :to_checkpoint_id, :from_model_id,
+                          :to_model_id, :from_model_configuration_sha256,
+                          :to_model_configuration_sha256, :reason, 0, 0, :created_at)
+                """,
+                record.model_dump(mode="json") | {"reason": self._seal(record.reason)},
+            )
+            connection.execute("UPDATE approval_events SET expired = 1 WHERE expired = 0")
+        return record, child
+
+    def rollback_to(
+        self,
+        checkpoint_id: str,
+        *,
+        kernel_id: str = "rollback",
+        expected_head_id: str | None = None,
+        repository: RepositoryObservation | None = None,
+        process: ProcessObservation | None = None,
+        live_budgets: dict[str, list[dict[str, Any]]] | None = None,
+        kernel_store_key: str = "",
+        kernel_before: str = "",
+    ) -> Checkpoint:
+        """Validate, normalize and publish the restoration in one write transaction."""
+        from gaia.continuity.restore import FINAL, RestoreBody
+
+        self._ensure_lock()
+        with self._transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM checkpoints WHERE checkpoint_id = ? AND publication = 'published'",
+                (checkpoint_id,),
+            ).fetchone()
+            if row is None:
+                raise ContinuityIntegrityError(f"checkpoint is not published: {checkpoint_id}")
+            if not self._chain_ok(connection):
+                raise ContinuityIntegrityError("checkpoint chain failed integrity verification")
+            checkpoint = self._checkpoint_from_row(row, include_payload=True)
+            payload = json_object(checkpoint.payload_json or "")
+            version = payload.get("schema_version")
+            if (
+                type(version) is not int
+                or version != checkpoint.schema_version
+                or not 1 <= version <= SCHEMA_VERSION
+            ):
+                raise ContinuityIntegrityError("unsupported or inconsistent checkpoint revision")
+            head = self._latest_published_on(connection)
+            assert head is not None
+            if expected_head_id is not None and head.checkpoint_id != expected_head_id:
+                latest_row = connection.execute(
+                    "SELECT * FROM checkpoints WHERE checkpoint_id = ?", (head.checkpoint_id,)
+                ).fetchone()
+                latest = self._checkpoint_from_row(latest_row, include_payload=True)
+                receipt = json_object(latest.payload_json or "").get("restore", {})
+                if (
+                    latest.parent_checkpoint_id == checkpoint_id
+                    and latest.reason == "rollback"
+                    and receipt.get("previous_head_id") == expected_head_id
+                ):
+                    return latest  # acknowledged request; do not repeat the restore
+                raise ContinuityIntegrityError("published head changed; inspect it before rollback")
+            self._migration_index_on(connection, checkpoint, payload)
+            observed = "repository" in payload or "process" in payload
+            if observed:
+                if repository is None or process is None:
+                    raise ContinuityIntegrityError("current environment required for rollback")
+                recorded = self._migration_process_on(
+                    connection, checkpoint, payload, repository, process
+                )
+                if (recorded.model_id, recorded.model_configuration_sha256) != (
+                    process.model_id,
+                    process.model_configuration_sha256,
+                ):
+                    raise ContinuityIntegrityError("rollback does not switch models")
+            body = RestoreBody.model_validate(payload)
+            body.reconcile(
+                goals=self._list_goals_on(connection),
+                tasks=self._list_tasks_on(connection),
+                sessions=self._list_sessions_on(connection),
+                live_budgets=live_budgets,
+                observed=observed,
+            )
+            if observed and repository is not None and process is not None:
+                unfinished = {g.id for g in body.goals if g.status not in FINAL}
+                self._require_bound_environment(
+                    connection,
+                    {t.task_id for t in body.task_runs if t.goal_id in unfinished},
+                    repository,
+                    process,
+                    process.model_id,
+                    process.model_configuration_sha256,
+                )
             connection.execute("DELETE FROM goals")
             connection.execute("DELETE FROM contexts")
             connection.execute("DELETE FROM task_runs")
-            if "sessions" in payload:
-                from gaia.core.session import Session
-
-                connection.execute("DELETE FROM sessions")
-                for item in _json_list(payload.get("sessions")):
-                    session = Session.model_validate(_as_mapping(item))
-                    session.metadata = _redacted_mapping(session.metadata)
-                    self._write_session(connection, session)
-            for item in _json_list(payload.get("goals")):
-                goal = Goal.model_validate(_as_mapping(item))
+            connection.execute("UPDATE approval_events SET expired = 1 WHERE expired = 0")
+            for session in body.sessions or []:
+                session.metadata = _redacted_mapping(session.metadata)
+                self._write_session(connection, session)
+            for goal in body.goals:
                 goal.metadata = _redacted_mapping(goal.metadata)
                 self._write_goal(connection, goal)
-            for item in _json_list(payload.get("contexts")):
-                context = WorkingContext.model_validate(_as_mapping(item))
+            for context in body.contexts:
                 for entry in context.items:
                     if is_sensitive_key(entry.key):
                         entry.value = "[redacted]"
                     else:
                         entry.value = redact_value(entry.value)
                 self._write_context(connection, context)
-            for item in _json_list(payload.get("task_runs")):
-                task = TaskRun.model_validate(_as_mapping(item))
+            for task in body.task_runs:
                 self._write_task(connection, task)
             self._normalize_restored_work(connection)
-        return self.publish_checkpoint(
-            reason="rollback",
-            kernel_id=kernel_id,
-            parent_checkpoint_id=checkpoint_id,
-        )
+            result = self._publish_on(
+                connection,
+                reason="rollback",
+                kernel_id=kernel_id,
+                parent_checkpoint_id=checkpoint_id,
+                repository=repository if observed else None,
+                process=process if observed else None,
+                restore_receipt={
+                    "source_checkpoint_id": checkpoint_id,
+                    "source_sha256": checkpoint.payload_sha256,
+                    "source_version": version,
+                    "previous_head_id": head.checkpoint_id,
+                    "kernel_before": kernel_before,
+                },
+            )
+            if live_budgets is not None:  # KernelStore projection is acknowledged separately.
+                connection.execute(
+                    "INSERT INTO restore_projection VALUES (1, ?, ?)",
+                    (result.checkpoint_id, kernel_store_key),
+                )
+        if live_budgets is None and self.checkpoint_witness is not None:
+            self.checkpoint_witness(result)
+        return result
+
+    def pending_projection(self, kernel_store_key: str | None = None) -> str | None:
+        """A committed journal restore that the live kernel still needs to mirror."""
+        with self._read() as connection:
+            row = connection.execute(
+                "SELECT checkpoint_id, kernel_store_key FROM restore_projection"
+            ).fetchone()
+            if row and kernel_store_key is not None and row[1] != kernel_store_key:
+                raise ContinuityIntegrityError("restore projection belongs to another kernel store")
+            return str(row[0]) if row else None
+
+    def acknowledge_projection(self, checkpoint_id: str) -> None:
+        """Clear only the receipt that was successfully mirrored."""
+        with self._transaction() as connection:
+            connection.execute(
+                "DELETE FROM restore_projection WHERE checkpoint_id = ?", (checkpoint_id,)
+            )
+
+    def verified_projection(self, checkpoint_id: str) -> Checkpoint:
+        """Do not mirror an old receipt over journal work performed after its commit."""
+        with self._read() as db:
+            db.execute("BEGIN")
+            row = db.execute(
+                "SELECT c.* FROM checkpoints c JOIN restore_projection r "
+                "ON r.checkpoint_id = c.checkpoint_id WHERE c.checkpoint_id = ? "
+                "AND c.publication = 'published'",
+                (checkpoint_id,),
+            ).fetchone()
+            if row is None or not self._chain_ok(db):
+                raise ContinuityIntegrityError("pending restore receipt failed verification")
+            cp = self._checkpoint_from_row(row, include_payload=True)
+            payload = json_object(cp.payload_json or "")
+            current = self._snapshot_on(db)
+            if canonical_json(current) != canonical_json({k: payload.get(k) for k in current}):
+                raise ContinuityIntegrityError("journal changed after the pending restore")
+            return cp
 
     def create_branch(
         self,
@@ -1021,6 +1461,9 @@ class ContinuityStore:
                 }
                 for item in self.list_process_snapshots()
             ],
+            "model_migrations": [
+                item.model_dump(mode="json") for item in self.list_model_migrations()
+            ],
         }
 
     def status_summary(self, recovery: RecoveryReport | None = None) -> dict[str, Any]:
@@ -1067,6 +1510,7 @@ class ContinuityStore:
             "checkpoint_count": len(published),
             "repository_snapshot_count": len(self.list_repository_snapshots()),
             "process_snapshot_count": len(self.list_process_snapshots()),
+            "model_migration_count": len(self.list_model_migrations()),
             "modifies_worktree": False,
             "resumes_process": False,
             "switches_model": False,
@@ -1665,7 +2109,7 @@ class ContinuityStore:
     def _normalize_restored_work(self, connection: sqlite3.Connection) -> None:
         """Stop restored in-flight work and revoke surviving approval states."""
         for task in self._list_tasks_on(connection):
-            if task.state in UNSAFE_RECOVERY_STATES:
+            if task.state not in _STABLE_TASK_STATES | {TaskState.APPROVED_IF_REQUIRED}:
                 self._transition_on(
                     connection,
                     task,
@@ -1769,11 +2213,3 @@ def _action_fingerprint(goal: Goal) -> str:
             }
         )
     )
-
-
-def _json_list(value: object) -> list[object]:
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        raise ContinuityIntegrityError("checkpoint payload list was not a list")
-    return list(value)

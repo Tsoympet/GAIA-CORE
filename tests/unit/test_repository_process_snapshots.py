@@ -11,6 +11,7 @@ import pytest
 
 from gaia.continuity.errors import ContinuityIntegrityError
 from gaia.continuity.journal import ContinuityJournal
+from gaia.continuity.schema import SCHEMA_VERSION
 from gaia.continuity.snapshots import ProcessObservation, observe_repository
 from gaia.continuity.store import ContinuityStore
 from gaia.core.runtime import GaiaRuntime, create_runtime
@@ -104,7 +105,8 @@ def test_rollback_does_not_change_the_worktree(tmp_path: Path) -> None:
     _git(repo, "commit", "-m", "later")
     moved = _head(repo)
     assert moved != original
-    journal.rollback(baseline.checkpoint_id, kernel_id="kernel-1")
+    with pytest.raises(ContinuityIntegrityError, match="repository"):
+        journal.rollback(baseline.checkpoint_id, kernel_id="kernel-1")
     assert _head(repo) == moved
     assert (repo / "later.txt").exists()
 
@@ -150,7 +152,7 @@ def test_schema_rollback_drops_snapshots_and_reopens_from_the_payload(tmp_path: 
     assert "checkpoints" in names
 
     restored = ContinuityStore(path)
-    assert restored.schema_version() == 3
+    assert restored.schema_version() == SCHEMA_VERSION
     snapshot = restored.get_repository_snapshot(checkpoint.checkpoint_id)
     assert snapshot is not None
     assert snapshot.head_commit == _head(repo)
