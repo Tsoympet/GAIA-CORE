@@ -149,6 +149,11 @@ Add robotics, world-model, digital-twin, and visual-maintenance adapters in simu
 
 Add signed plugins, package governance, migration tools, backup and restore, observability, Docker images, system services, release automation, and supported Windows/Linux installers.
 
+First installer increment: the native Mission Control client has an amd64
+`.deb` build and an install/launch/remove workflow tested on Ubuntu 24.04 LTS.
+The backend is operated separately. A signed package repository, updates,
+backend installer, and installers for other platforms are not part of this increment.
+
 ## Non-negotiable rules
 
 - local-first and offline-capable by default;

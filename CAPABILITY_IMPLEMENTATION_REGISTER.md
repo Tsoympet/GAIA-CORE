@@ -69,7 +69,7 @@ Allowed states:
 | Desktop mission control | SCAFFOLD | Tauri/React shell with live kernel, continuity journal, organism, and voice panels | Complete navigation, runtime streaming, task graph, projects, Phase 4 memory, skills, research, security and rollback |
 | Observability | MISSING | Basic logging | Structured event schema, OpenTelemetry, metrics, traces, dashboards, privacy controls and retention |
 | Plugin ecosystem | MISSING | None | Signed manifests, capability declarations, dependency isolation, license checks and governance |
-| Deployment and installers | SCAFFOLD | Docker, Compose, NGINX and systemd placeholders | Reproducible images, migrations, health checks, Windows/Linux installers, update and rollback channels |
+| Deployment and installers | PARTIAL | Linux amd64 Mission Control client `.deb` (Ubuntu 24.04 install, live API goal and removal); Docker, Compose, NGINX and systemd scaffolding | Reproducible images, backend and Windows installers, broader distro validation, update and rollback channels |
 | Backup, restore and migration | PARTIAL | SQLite workspace, continuity, organism, and evidence files can be copied. Continuity, organism, and evidence each have a forced downgrade to an empty version 0. Organism and evidence downgrades do not drop each other's tables | Encrypted backups, selective restore of individual memories, and disaster-recovery tests |
 | Robotics and physical AI | DEFERRED | None | Simulation adapters first; no actuation before deterministic interlocks, emergency stop and independent safety validation |
 

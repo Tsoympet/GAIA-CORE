@@ -454,6 +454,48 @@ a goal and check that it appears as completed. `npm run dev` remains the
 browser-only development command; `npm run build` alone builds web assets,
 not the native executable.
 
+### Build and install the Linux amd64 `.deb`
+
+The package installs **GAIA Mission Control**, a desktop launcher, and its icon.
+It contains the compiled native client with its web assets, **not** the Python
+`gaia` command, runtime, models, databases, or a system service. Node, Vite,
+Cargo, and the checkout are not needed to launch the installed client.
+
+On an amd64 Ubuntu build host, install the native build prerequisites above,
+Python 3 and `dpkg-dev`, then run:
+
+```bash
+cd desktop
+npm ci
+RUSTUP_TOOLCHAIN=stable npm run package:deb
+```
+
+The build uses `dpkg-shlibdeps` on the release binary to declare the GTK,
+WebKitGTK 4.1 and other runtime library dependencies. Tauri prints the output
+`.deb` path under `src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/`.
+To install a downloaded or locally built package, pass its actual path to APT:
+
+```bash
+# From the directory containing the download:
+sudo apt install ./gaia-mission-control-amd64.deb
+# Or, after a local build, from desktop/:
+sudo apt install "./src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/GAIA Mission Control_0.1.0_amd64.deb"
+```
+
+Install the GAIA backend separately. From the directory where you want its
+`.gaia` data, run `gaia serve --host 127.0.0.1 --port 8000` as your normal user.
+Open **GAIA Mission Control** from the applications menu or run
+`/usr/bin/gaia-desktop` from any directory. If the GUI shows the runtime as
+offline, check `curl http://127.0.0.1:8000/health`. Submitting a goal in
+**Cognitive Kernel** should show its completed result and events.
+
+Close the desktop window and run `sudo apt remove gaia-mission-control` to
+uninstall. This removes the packaged client files, not user settings, the
+separately installed backend, or its data. Installation, launch, API task
+submission, and removal were tested on **Ubuntu 24.04 LTS amd64**. Debian
+and other Ubuntu releases have not been tested; `.deb` format alone does
+not guarantee the same library ABI.
+
 Implemented bootstrap flow:
 
 1. accept a task through CLI or `POST /tasks`,

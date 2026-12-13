@@ -49,7 +49,7 @@ A feature is not considered implemented merely because a route, class name, conf
 | CAD/CAE engineering integration | SCAFFOLDED | CAD/engineering labels | File adapters, geometry metadata, solver interfaces, simulation provenance |
 | Robotics and physical AI | MISSING | Architecture discussion only | Simulation adapters, safety interlocks, deterministic controller and operator presence |
 | Desktop mission-control application | SCAFFOLDED | React/Tauri shell with live kernel, continuity, and organism pages | Project/Phase 4 memory/task views, permissions and rollback UI |
-| Packaging and updates | PARTIAL | Docker/deployment scaffolding | Windows/Linux installers, signed releases, migrations, backups and safe updater |
+| Packaging and updates | PARTIAL | Ubuntu 24.04 amd64 `.deb` for the native desktop client; Docker/deployment scaffolding | Backend and Windows installers, broader distro validation, signed releases, migrations, backups and safe updater |
 | Observability | PARTIAL | Response artifacts and basic logs | Persistent traces, metrics, resource use, security events and operator diagnostics |
 
 ## Mandatory implementation sequence

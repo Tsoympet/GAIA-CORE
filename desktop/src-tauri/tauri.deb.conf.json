@@ -1,0 +1,28 @@
+{
+  "productName": "GAIA Mission Control",
+  "bundle": {
+    "active": true,
+    "targets": ["deb"],
+    "publisher": "GAIA Contributors <Tsoympet@users.noreply.github.com>",
+    "homepage": "https://github.com/Tsoympet/GAIA-CORE",
+    "category": "Utility",
+    "shortDescription": "Desktop client for the local GAIA runtime",
+    "longDescription": "Inspect the cognitive kernel, submit goals, and monitor continuity and memory. Connects to a separately running GAIA API on 127.0.0.1:8000. Does not install a server or a background service.",
+    "icon": ["icons/icon.png"],
+    "linux": {
+      "deb": {
+        "section": "utils",
+        "priority": "optional",
+        "depends": ["libgstreamer1.0-0 (>= 1.14.0)"],
+        "files": {
+          "/usr/share/doc/gaia-mission-control/copyright": "../../LICENSE",
+          "/usr/share/doc/gaia-mission-control/NOTICE": "../../NOTICE",
+          "/usr/share/doc/gaia-mission-control/licenses/react": "../node_modules/react/LICENSE",
+          "/usr/share/doc/gaia-mission-control/licenses/react-dom": "../node_modules/react-dom/LICENSE",
+          "/usr/share/doc/gaia-mission-control/licenses/scheduler": "../node_modules/scheduler/LICENSE",
+          "/usr/share/doc/gaia-mission-control/licenses/zustand": "../node_modules/zustand/LICENSE"
+        }
+      }
+    }
+  }
+}
