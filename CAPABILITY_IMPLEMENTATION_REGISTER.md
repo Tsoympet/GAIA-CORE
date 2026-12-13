@@ -50,7 +50,7 @@ Allowed states:
 | Provenance and Evidence Ledger | PARTIAL | Insert-only SQLite headers, content hashes, purge receipts, chain verification, continuity checkpoint digest citations | Signatures, encryption, cryptographic immutability |
 | Living Project Intelligence | MISSING | SQLite workspace metadata | Requirements graph, repository/file graph, decisions, risks, versions, tests, evidence, timelines and project APIs |
 | Security policy engine | PARTIAL | Objective policy, permissions, guards, audit log, shared kill switch | Scoped grants, expiry, approval records, sandbox policies, policy persistence, event correlation, red-team tests |
-| Tool Runtime | MISSING | Tool route stubs and routing metadata | Signed manifests, schemas, sandbox runner, quotas, dry-run, cancellation, audit, rollback and tool registry |
+| Tool Runtime | PARTIAL | One permission-scoped, bounded pure text adapter with durable idempotent receipts, live kill-switch checks and status-only catalog integration | General sandbox runner, quotas, dry-run, cancellation and rollback for side effects |
 | File and terminal tools | MISSING | Functional guards only | Sandboxed implementations, workspace mounts, command allowlists, output capture and rollback |
 | Browser and computer use | MISSING | None | Browser adapter, desktop accessibility layer, prompt-injection defense, confirmation gates and replay logs |
 | Git and GitHub tools | MISSING | None in local runtime | Read/write adapters, branch policy, signed commits, PR workflow, approval and rollback |
@@ -62,7 +62,7 @@ Allowed states:
 | Self-model | SCAFFOLD | Typed simulation components | Kernel capability map, limitation registry, calibration evidence, versioned approved state |
 | Metacognition | PARTIAL | Reflection loop and scaffold modules | Independent verification, contradiction detection, confidence calibration, failure taxonomy and benchmarks |
 | Dream Laboratory | SCAFFOLD | No-action guard and idle-cycle components | Isolated simulator, scheduler, untrusted memory, resource budgets, validation and promotion workflow |
-| Skill Registry | MISSING | None | Immutable signed versions, manifests, compatibility, permissions, evaluation history, promotion and rollback |
+| Skill Registry | PARTIAL | [Local registry](docs/architecture/local-skills.md): Ed25519-verified v1 manifests, exact-version grants, immutable installs and persistent revocation | Evaluation history, promotion, governed rollback and desktop management |
 | GAIA Forge | MISSING | Self-evolve concept only | Workflow discovery, candidate generation, sandbox tests, adversarial evaluation, approval-gated promotion |
 | Research Laboratory | MISSING | Weekly external research process only | Campaign manager, frozen baselines, hypotheses, branches, budgets, paper-to-code, reproduction and evidence packages |
 | Automated science | MISSING | None | Dataset and experiment governance, statistical checks, reproducibility, critic and human review |

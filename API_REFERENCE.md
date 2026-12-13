@@ -44,6 +44,10 @@ These routes are served by the local runtime. Cloud model calls stay disabled. O
 - `POST /memory` writes scoped memory. `POST /memory/recall` searches it for an owner. `gaia serve` stores scoped records and their hashed vectors in `.gaia/phase4.sqlite3` (`--phase4-db`), and symbolic facts, consent, and deletion requests in `.gaia/facts.sqlite3` (`--fact-db`). `GET /memory/status` reports vector durability as `durable` and fact-store durability as `fact_store_durable`. Fact confidence and recall scores are not calibrated probabilities. No weights are downloaded.
 - `GET /models` and `GET /models/health` report the local-first router. Cloud stays disabled.
 - `GET /tools/status` reports tool permissions and does not execute tools.
+- Opt-in [signed local skills](docs/architecture/local-skills.md): `GET /skills/{id@version}`
+  re-verifies an installed manifest, `POST /skills/{id@version}/invoke/{request_id}`
+  counts citations in bounded UTF-8 `text/plain`, and `GET /skills/receipts/{request_id}`
+  returns the persisted result. The operator installs and revokes via `gaia skills`.
 - `GET /workspaces/status` and the workspace collection use the local SQLite store.
 - `GET /security/status`, `GET /security/permissions`, `GET /security/audit`, and `POST /security/check` expose policy state. `POST /security/kill-switch` and `DELETE /security/kill-switch` share the runtime kill switch. Risky permissions still require human approval.
 - `GET /self-model/status` returns the simulated self-model, including known limitations. It is not a consciousness claim.

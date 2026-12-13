@@ -31,6 +31,8 @@ class Permission(StrEnum):
     KERNEL_ADMIN = "kernel.admin"
     KERNEL_DELETE = "kernel.delete"
     KERNEL_BACKUP = "kernel.backup"
+    SKILL_INVOKE = "skill.invoke"
+    SKILL_REVOKE = "skill.revoke"
 
 
 RISKY_PERMISSIONS: frozenset[Permission] = frozenset(
@@ -49,6 +51,7 @@ RISKY_PERMISSIONS: frozenset[Permission] = frozenset(
         Permission.KERNEL_ADMIN,
         Permission.KERNEL_DELETE,
         Permission.KERNEL_BACKUP,
+        Permission.SKILL_INVOKE,
     }
 )
 
