@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
 from gaia.memory import MemoryManager, MemoryScope
 from gaia.memory.indexer import (
@@ -23,6 +24,7 @@ from gaia.memory.indexer import (
     simple_embedding,
 )
 from gaia.memory.sqlite_index import SQLiteVectorIndex
+from gaia.server.app import create_app
 
 NOTE = "Pump curve at 50 hertz stays on disk"
 RELATED = "Spare pump seals in the workshop drawer"
@@ -447,3 +449,183 @@ def test_legacy_ascii_vectors_upgrade_when_the_index_opens(tmp_path: Path) -> No
     assert [vector["document_id"] for vector in second["vectors"]] == [
         vector["document_id"] for vector in first["vectors"]
     ]
+
+
+_BOTH_STORES_CHILD = """
+import json
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from gaia.server.app import create_app
+
+root = Path(sys.argv[1])
+out_path = Path(sys.argv[2])
+phase4_db = root / "phase4.sqlite3"
+fact_db = root / "facts.sqlite3"
+app = create_app(phase4_db=phase4_db, fact_db=fact_db)
+client = TestClient(app)
+recalled = client.post(
+    "/memory/recall",
+    json={"query": "pump curve", "owner_id": "local", "limit": 5},
+)
+status = client.get("/memory/status")
+blocked = client.post(
+    "/memory/facts",
+    json={
+        "subject": "quartz",
+        "predicate": "stores",
+        "object_value": "secret",
+        "owner_id": "revoked-owner",
+    },
+)
+facts = client.get("/memory/facts")
+memory = app.state.services.memory
+deletions = [
+    {
+        "request_id": request.request_id,
+        "status": request.status.value,
+        "owner_id": request.owner_id,
+    }
+    for request in memory.deletion_requests.values()
+]
+
+
+def _count(path: Path, sql: str) -> int:
+    connection = sqlite3.connect(path)
+    try:
+        row = connection.execute(sql).fetchone()
+    finally:
+        connection.close()
+    assert row is not None
+    return int(row[0])
+
+
+hits = recalled.json()
+payload = {
+    "pid": os.getpid(),
+    "recall_status": recalled.status_code,
+    "hits": [
+        {
+            "rank": index,
+            "record_id": hit["record_id"],
+            "content": hit["content"],
+            "score": hit["score"],
+            "score_calibrated": hit["score_calibrated"],
+        }
+        for index, hit in enumerate(hits)
+    ],
+    "facts_status": facts.status_code,
+    "facts": facts.json(),
+    "status": status.json(),
+    "blocked_status": blocked.status_code,
+    "blocked_detail": blocked.json()["detail"],
+    "deletions": deletions,
+    "phase4_records": _count(phase4_db, "SELECT COUNT(*) FROM phase4_records"),
+    "phase4_vectors": _count(phase4_db, "SELECT COUNT(*) FROM phase4_vectors"),
+    "symbolic_facts": _count(fact_db, "SELECT COUNT(*) FROM symbolic_facts"),
+    "deletion_rows": _count(fact_db, "SELECT COUNT(*) FROM deletion_requests"),
+}
+out_path.write_text(json.dumps(payload), encoding="utf-8")
+"""
+
+
+def test_scoped_recall_and_facts_survive_a_new_process(tmp_path: Path) -> None:
+    phase4_db = tmp_path / "phase4.sqlite3"
+    fact_db = tmp_path / "facts.sqlite3"
+    assert phase4_db.parent == fact_db.parent
+    client = TestClient(create_app(phase4_db=phase4_db, fact_db=fact_db))
+
+    assert client.post("/memory/consent/grant", json={"owner_id": "local"}).status_code == 200
+    written = client.post(
+        "/memory",
+        json={"content": NOTE, "scope": "project", "owner_id": "local"},
+    )
+    other = client.post(
+        "/memory",
+        json={"content": UNRELATED, "scope": "user", "owner_id": "local"},
+    )
+    created = client.post(
+        "/memory/facts",
+        json={
+            "subject": "pump",
+            "predicate": "stores",
+            "object_value": "curve-note",
+            "confidence": 0.4,
+            "owner_id": "local",
+        },
+    )
+    revoked = client.post("/memory/consent/revoke", json={"owner_id": "revoked-owner"})
+    deletion = client.post(
+        "/memory/deletion-requests",
+        json={"owner_id": "local", "scope": "project", "reason": "stale bench note"},
+    )
+    recalled = client.post(
+        "/memory/recall",
+        json={"query": "pump curve", "owner_id": "local", "limit": 5},
+    )
+
+    assert written.status_code == 200
+    assert other.status_code == 200
+    assert created.status_code == 200
+    assert created.json()["owner_id"] == "local"
+    assert created.json()["score_calibrated"] is False
+    assert revoked.status_code == 200
+    assert deletion.status_code == 200
+    assert deletion.json()["status"] == "pending"
+    assert recalled.status_code == 200
+    record_id = written.json()["record_id"]
+    fact_id = created.json()["fact_id"]
+    request_id = deletion.json()["request_id"]
+    parent_hits = recalled.json()
+    parent_ids = [hit["record_id"] for hit in parent_hits]
+    parent_rank = parent_ids.index(record_id)
+    parent_score = parent_hits[parent_rank]["score"]
+
+    out_path = tmp_path / "both-stores.json"
+    completed = subprocess.run(
+        [sys.executable, "-c", _BOTH_STORES_CHILD, str(tmp_path), str(out_path)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(out_path.read_text(encoding="utf-8"))
+
+    assert payload["pid"] != os.getpid()
+    assert payload["recall_status"] == 200
+    hits = payload["hits"]
+    assert [hit["record_id"] for hit in hits] == parent_ids
+    assert len({hit["record_id"] for hit in hits}) == len(hits)
+    winner = hits[parent_rank]
+    assert winner["rank"] == parent_rank
+    assert winner["content"] == NOTE
+    assert winner["score"] == pytest.approx(parent_score)
+    assert winner["score_calibrated"] is False
+    assert winner["score_calibrated"] is SCORES_CALIBRATED
+    assert all(hit["score_calibrated"] is False for hit in hits)
+    assert payload["facts_status"] == 200
+    assert [fact["fact_id"] for fact in payload["facts"]] == [fact_id]
+    assert payload["facts"][0]["owner_id"] == "local"
+    assert payload["facts"][0]["score_calibrated"] is False
+    assert payload["facts"][0]["object_value"] == "curve-note"
+    status = payload["status"]
+    assert status["consent_records"]["local"] == "granted"
+    assert status["consent_records"]["revoked-owner"] == "revoked"
+    assert status["scores_calibrated"] is False
+    assert status["durable"] is True
+    assert status["vector_index"] == SQLITE_VECTOR_INDEX
+    assert status["fact_store"] == "sqlite-facts"
+    assert status["fact_store_durable"] is True
+    assert payload["deletions"] == [
+        {"request_id": request_id, "status": "pending", "owner_id": "local"}
+    ]
+    assert payload["blocked_status"] == 403
+    assert payload["blocked_detail"] == "memory consent revoked for owner: revoked-owner"
+    assert payload["phase4_records"] == 2
+    assert payload["phase4_vectors"] == 2
+    assert payload["symbolic_facts"] == 1
+    assert payload["deletion_rows"] == 1

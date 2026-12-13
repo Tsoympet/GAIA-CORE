@@ -21,6 +21,7 @@ from .policies import MemoryPolicy
 from .retriever import MemoryRetriever
 from .scoped import MemoryRecord, MemoryScope, ScopedMemory
 from .sqlite_graph import SQLiteFactGraph, StoredDeletion
+from .sqlite_index import SQLiteVectorIndex
 from .symbolic import SymbolicFact, SymbolicMemory
 from .vector_store import InMemoryVectorStore, VectorStore
 
@@ -65,6 +66,10 @@ class MemoryStatus:
     retention_days: int | None
     deletion_requires_review: bool = True
     local_first: bool = True
+    vector_index: str = VECTOR_INDEX
+    scores_calibrated: bool = SCORES_CALIBRATED
+    score_note: str = SCORE_NOTE
+    durable: bool = False
     fact_store: str = "process"
     fact_store_durable: bool = False
 
@@ -86,6 +91,9 @@ class MemoryManager:
     def __post_init__(self) -> None:
         for scope in MemoryScope:
             self.scoped.setdefault(scope, ScopedMemory(scope=scope))
+        if isinstance(self.vector_store, SQLiteVectorIndex):
+            for record in self.vector_store.load_records():
+                self.scoped[record.scope].records.setdefault(record.record_id, record)
         if self.fact_graph is not None:
             for fact in self.fact_graph.load_facts():
                 self.symbolic.facts.setdefault(fact.fact_id, fact)
@@ -279,6 +287,13 @@ class MemoryManager:
             for request in self.deletion_requests.values()
             if request.status == DeletionRequestStatus.PENDING
         )
+        vector_index = VECTOR_INDEX
+        score_note = SCORE_NOTE
+        durable = False
+        if isinstance(self.vector_store, SQLiteVectorIndex):
+            vector_index = SQLITE_VECTOR_INDEX
+            score_note = SQLITE_SCORE_NOTE
+            durable = True
         fact_store = "process"
         fact_store_durable = False
         if self.fact_graph is not None:
@@ -297,6 +312,10 @@ class MemoryManager:
             },
             pending_deletion_requests=pending,
             retention_days=self.policy.retention_days,
+            vector_index=vector_index,
+            scores_calibrated=SCORES_CALIBRATED,
+            score_note=score_note,
+            durable=durable,
             fact_store=fact_store,
             fact_store_durable=fact_store_durable,
         )

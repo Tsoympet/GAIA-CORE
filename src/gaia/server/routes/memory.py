@@ -8,6 +8,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from gaia.memory import MemoryDeletionRequest, MemoryScope
+from gaia.memory.indexer import SCORES_CALIBRATED
 from gaia.memory.symbolic import SymbolicFact
 from gaia.server.deps import GaiaServices, get_services
 from gaia.server.schemas import (
