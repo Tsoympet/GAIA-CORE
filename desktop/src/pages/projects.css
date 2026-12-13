@@ -1,0 +1,40 @@
+.projectsPage {
+  max-width: 1440px;
+  overflow-wrap: anywhere;
+}
+
+.projectsPage .kernelWorkbench { align-items: start; }
+.projectsPage .kernelPanel { min-width: 0; }
+.projectsPage .kernelPanel label {
+  display: block;
+  margin-top: 12px;
+  color: #b8cfdd;
+  font-size: .9rem;
+}
+.projectsPage .kernelPanel :is(input, select, textarea) { margin-top: 5px; font: inherit; }
+.projectsPage button:disabled { opacity: .55; cursor: default; }
+.projectFields { border: 0; padding: 0; margin: 0; min-width: 0; }
+.projectRow { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.projectPicker { flex: 1 1 220px; max-width: 450px; }
+.projectSection { border-top: 1px solid #284353; margin-top: 20px; padding-top: 16px; }
+.projectHeading { align-items: center; justify-content: space-between; margin: 24px 0 14px; }
+.projectHeading :is(h2, p) { margin: 4px 0; }
+.projectHeading button {
+  border: 1px solid #395c70;
+  border-radius: 12px;
+  background: #10283d;
+  color: inherit;
+  padding: 8px 14px;
+  cursor: pointer;
+}
+.projectText dt { color: #8fb4c9; font-size: .85rem; margin-top: 12px; }
+.projectText dd { white-space: pre-wrap; margin: 4px 0; }
+.projectExcerpt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.projectLinks { padding-left: 1.3rem; }
+.projectsPage button.projectRef { display: inline; padding: 0; border: 0; background: none; color: #5eead4; text-decoration: underline; }
+.projectHistory { margin-top: 16px; }
+.projectHistory .projectRow { justify-content: space-between; align-items: center; }
+.projectEvents { list-style: none; margin: 16px 0; padding: 0; }
+.projectEvents li { padding: 10px 0; border-top: 1px solid #284353; }
+.projectEvents summary { cursor: pointer; }
+.projectEvents small { display: block; margin-bottom: 5px; }

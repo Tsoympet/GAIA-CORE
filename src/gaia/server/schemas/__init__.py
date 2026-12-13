@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -151,6 +151,7 @@ class MemoryDeletionRequestResponse(GaiaSchema):
 
 
 class WorkspaceCreateRequest(GaiaSchema):
+    workspace_id: UUID | None = None
     name: str = Field(min_length=1)
     description: str = ""
     metadata: dict[str, Any] = Field(default_factory=dict)

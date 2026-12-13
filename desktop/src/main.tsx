@@ -4,10 +4,11 @@ import { ContinuityPage } from './pages/Continuity';
 import { KernelPage } from './pages/Kernel';
 import { OrganismPage } from './pages/Organism';
 import { OverviewPage } from './pages/Overview';
+import { ProjectsPage } from './pages/Projects';
 import { VoicePage } from './pages/Voice';
 import './styles.css';
 
-type View = 'home' | 'kernel' | 'continuity' | 'organism' | 'voice';
+type View = 'home' | 'kernel' | 'continuity' | 'organism' | 'voice' | 'projects';
 
 function App() {
   const [view, setView] = useState<View>('home');
@@ -30,12 +31,16 @@ function App() {
         <button type="button" className={view === 'voice' ? 'active' : ''} onClick={() => setView('voice')}>
           Voice
         </button>
+        <button type="button" className={view === 'projects' ? 'active' : ''} onClick={() => setView('projects')}>
+          Projects
+        </button>
       </nav>
       {view === 'home' ? <OverviewPage onOpenVoice={() => setView('voice')} /> : null}
       {view === 'kernel' ? <KernelPage /> : null}
       {view === 'continuity' ? <ContinuityPage /> : null}
       {view === 'organism' ? <OrganismPage /> : null}
       {view === 'voice' ? <VoicePage /> : null}
+      {view === 'projects' ? <ProjectsPage /> : null}
     </main>
   );
 }
