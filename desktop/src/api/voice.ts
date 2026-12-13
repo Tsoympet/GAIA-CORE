@@ -1,3 +1,5 @@
+import { API_BASE } from './base';
+
 export type VoiceStatus = {
   enabled: boolean;
   profile_id: string;
@@ -24,12 +26,12 @@ async function read<T>(response: Response): Promise<T> {
 }
 
 export async function getVoiceStatus(): Promise<VoiceStatus> {
-  return read(await fetch('/voice/status'));
+  return read(await fetch(`${API_BASE}/voice/status`));
 }
 
 export async function synthesizeVoice(body: VoiceSynthesisRequest): Promise<VoiceSynthesisResult> {
   return read(
-    await fetch('/voice/synthesize', {
+    await fetch(`${API_BASE}/voice/synthesize`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),

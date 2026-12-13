@@ -1,4 +1,4 @@
-const API_BASE = '';
+import { API_BASE } from './base';
 
 export type KernelStatusResponse = {
   status: string;

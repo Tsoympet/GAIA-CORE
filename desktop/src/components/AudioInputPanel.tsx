@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { API_BASE } from '../api/base';
 
 type Transcript = {
   text: string;
@@ -13,7 +14,7 @@ export function AudioInputPanel() {
 
   async function submit() {
     try {
-      const response = await fetch('/voice/transcribe', {
+      const response = await fetch(`${API_BASE}/voice/transcribe`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ text }),

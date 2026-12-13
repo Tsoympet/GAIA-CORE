@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from gaia.core.runtime import GaiaRuntime, TaskRequest, create_runtime
@@ -63,6 +64,13 @@ def create_app(
     """
     runtime = runtime or create_runtime(config_dir=Path("config"))
     app = FastAPI(title="GAIA Core Runtime", version="0.1.0")
+    # The packaged desktop UI is served by Tauri, not the Vite dev proxy.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["tauri://localhost"],
+        allow_methods=["GET", "POST", "DELETE"],
+        allow_headers=["Content-Type"],
+    )
     app.state.runtime = runtime
     memory = MemoryManager(
         vector_store=(

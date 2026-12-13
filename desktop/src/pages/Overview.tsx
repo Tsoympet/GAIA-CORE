@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { API_BASE } from '../api/base';
 
 type Card = {
   title: string;
@@ -22,7 +23,7 @@ type RecallHit = {
 };
 
 async function readJson(path: string): Promise<unknown> {
-  const response = await fetch(path);
+  const response = await fetch(`${API_BASE}${path}`);
   if (!response.ok) {
     throw new Error(`${path} returned HTTP ${response.status}`);
   }
@@ -176,7 +177,7 @@ export function OverviewPage({ onOpenVoice }: { onOpenVoice: () => void }) {
   async function sendChat() {
     setBusy(true);
     try {
-      const response = await fetch('/chat', {
+      const response = await fetch(`${API_BASE}/chat`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ message: chatText }),
@@ -196,7 +197,7 @@ export function OverviewPage({ onOpenVoice }: { onOpenVoice: () => void }) {
   async function rememberAndRecall() {
     setBusy(true);
     try {
-      const written = await fetch('/memory', {
+      const written = await fetch(`${API_BASE}/memory`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ content: memoryText, scope: 'project', owner_id: 'local' }),
@@ -204,7 +205,7 @@ export function OverviewPage({ onOpenVoice }: { onOpenVoice: () => void }) {
       if (!written.ok) {
         throw new Error(await written.text());
       }
-      const recalled = await fetch('/memory/recall', {
+      const recalled = await fetch(`${API_BASE}/memory/recall`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ query: recallQuery, owner_id: 'local' }),
@@ -224,7 +225,7 @@ export function OverviewPage({ onOpenVoice }: { onOpenVoice: () => void }) {
   async function runDream() {
     setBusy(true);
     try {
-      const response = await fetch('/dreaming/cycle', {
+      const response = await fetch(`${API_BASE}/dreaming/cycle`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ future_goal: 'rehearse a local backup' }),

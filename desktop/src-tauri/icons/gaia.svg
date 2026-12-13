@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128">
+  <title>GAIA Mission Control</title>
+  <rect x="3" y="3" width="122" height="122" rx="26" fill="#07111f"/>
+  <circle cx="64" cy="64" r="48" stroke="#133d5f" stroke-width="2" fill="none"/>
+  <path d="M88 46a32 32 0 1 0 4 33V66H66" fill="none" stroke="#5eead4"
+        stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="98" cy="30" r="6" fill="#e5f7ff"/>
+</svg>

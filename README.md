@@ -429,6 +429,31 @@ gaia run "Plan a local-first assistant workflow"
 uvicorn gaia.server.app:app --host 127.0.0.1 --port 8000
 ```
 
+### Run the native desktop on Linux
+
+Install the Python project as above, Node 22, current stable Rust, and the
+[Tauri Linux build prerequisites](https://v2.tauri.app/start/prerequisites/#linux).
+Start the durable API from the repository root in one terminal:
+
+```bash
+gaia serve --host 127.0.0.1 --port 8000
+```
+
+In another terminal, build and launch the release executable:
+
+```bash
+cd desktop
+npm ci
+RUSTUP_TOOLCHAIN=stable npm run tauri -- build
+./src-tauri/target/release/gaia-desktop
+```
+
+The window loads its embedded UI and connects to the API on loopback; it does
+not start the runtime or require a Vite server. In **Cognitive Kernel**, submit
+a goal and check that it appears as completed. `npm run dev` remains the
+browser-only development command; `npm run build` alone builds web assets,
+not the native executable.
+
 Implemented bootstrap flow:
 
 1. accept a task through CLI or `POST /tasks`,
