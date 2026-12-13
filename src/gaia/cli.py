@@ -8,6 +8,7 @@ import typer
 from rich.console import Console
 
 from gaia.core.runtime import DEFAULT_KERNEL_DB_PATH, RuntimeStatus, TaskRequest, create_runtime
+from gaia.dreaming.forecast_cli import app as forecast_app
 from gaia.research.cli import app as research_app
 from gaia.research.store import DEFAULT_RESEARCH_DB
 from gaia.security.field_cipher import (
@@ -24,6 +25,7 @@ DEFAULT_FACT_DB = Path(".gaia/facts.sqlite3")
 DEFAULT_PHASE4_DB = Path(".gaia/phase4.sqlite3")
 
 app = typer.Typer(help="GAIA autonomous intelligence platform CLI.")
+app.add_typer(forecast_app, name="forecast-lab")
 app.add_typer(research_app, name="research")
 console = Console()
 

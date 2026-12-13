@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -80,6 +80,10 @@ class EvidenceError(ValueError):
     """Raised when an evidence operation violates the ledger rules."""
 
 
+class _LedgerConnection(sqlite3.Connection):
+    ledger: EvidenceLedger
+
+
 class EvidenceRecord(BaseModel):
     """One evidence header plus its body when the body has not been purged."""
 
@@ -116,7 +120,7 @@ class EvidenceLedger:
 
     def migrate(self) -> int:
         """Apply the evidence schema and return its version."""
-        with self._transaction() as connection:
+        with self.transaction() as connection:
             _execute_sql_script(connection, LEDGER_SQL)
             row = connection.execute(
                 "SELECT MAX(version) AS version FROM evidence_schema_migrations"
@@ -142,7 +146,7 @@ class EvidenceLedger:
         if self.cipher is None:
             return 0
         changed = 0
-        with self._transaction() as connection:
+        with self.transaction() as connection:
             rows = connection.execute(
                 "SELECT evidence_id, content_text FROM evidence_bodies"
             ).fetchall()
@@ -168,7 +172,7 @@ class EvidenceLedger:
         if target < 0 or target > SCHEMA_VERSION:
             raise ValueError(f"unsupported evidence schema target: {target}")
         self.migrate()
-        with self._transaction() as connection:
+        with self.transaction() as connection:
             current = _schema_version(connection)
             if target > current:
                 raise ValueError("schema rollback target is newer than the applied version")
@@ -202,8 +206,9 @@ class EvidenceLedger:
         retain_until: datetime | None = None,
         parent_evidence_id: str | None = None,
         relationship: str = "raw",
+        transaction: sqlite3.Connection | None = None,
     ) -> EvidenceRecord:
-        """Append one evidence record. Content is stored separately from its header."""
+        """Append one record, optionally atomically with state in this ledger's transaction."""
         if source not in _SOURCES:
             raise EvidenceError(f"unsupported evidence source: {source}")
         if classification not in _CLASSIFICATIONS:
@@ -215,7 +220,10 @@ class EvidenceLedger:
         if retention_policy == "until" and retain_until is None:
             raise EvidenceError("retention_policy until requires retain_until")
         content_hash = sha256_text(content)
-        with self._transaction() as connection:
+        if transaction is not None:
+            self._require_transaction(transaction)
+        batch = self.transaction() if transaction is None else nullcontext(transaction)
+        with batch as connection:
             previous = _latest_hash(connection)
             header = {
                 "classification": classification,
@@ -268,16 +276,27 @@ class EvidenceLedger:
                 "INSERT INTO evidence_bodies (evidence_id, content_text) VALUES (?, ?)",
                 (evidence_id, seal_field(self.cipher, content)),
             )
-        loaded = self.get(evidence_id)
-        if loaded is None:
-            raise EvidenceError("evidence append did not persist")
-        return loaded
+            loaded = _load(connection, evidence_id, self.cipher)
+            if loaded is None:
+                raise EvidenceError("evidence append did not persist")
+            return loaded
 
     def get(self, evidence_id: str) -> EvidenceRecord | None:
         """Return one evidence record. Purged records omit the body."""
         self.migrate()
         with self._read() as connection:
             return _load(connection, evidence_id, self.cipher)
+
+    def verified_record(
+        self, transaction: sqlite3.Connection, evidence_id: str
+    ) -> EvidenceRecord:
+        """Read and verify a single header/body in the caller's ledger transaction."""
+        self._require_transaction(transaction)
+        if not _record_ok(transaction, evidence_id, self.cipher):
+            raise EvidenceError("missing or damaged evidence record")
+        record = _load(transaction, evidence_id, self.cipher)
+        assert record is not None
+        return record
 
     def list_records(self) -> list[EvidenceRecord]:
         """Return evidence headers in chain order."""
@@ -310,7 +329,7 @@ class EvidenceLedger:
         """
         moment = now or _now()
         purged: list[str] = []
-        with self._transaction() as connection:
+        with self.transaction() as connection:
             rows = connection.execute(
                 """
                 SELECT evidence_id, content_sha256, retain_until
@@ -387,7 +406,8 @@ class EvidenceLedger:
         }
 
     @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Connection]:
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Serialize related local writes; commit or roll back the entire batch on exit."""
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -407,8 +427,18 @@ class EvidenceLedger:
         finally:
             connection.close()
 
+    def _require_transaction(self, connection: sqlite3.Connection) -> None:
+        # Never use another ledger's file or encryption context for a composed write.
+        if (
+            not isinstance(connection, _LedgerConnection)
+            or connection.ledger is not self
+            or not connection.in_transaction
+        ):
+            raise EvidenceError("pass an active transaction from this evidence ledger")
+
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.db_path)
+        connection = sqlite3.connect(self.db_path, factory=_LedgerConnection)
+        connection.ledger = self
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout = 5000")
         connection.execute("PRAGMA journal_mode = WAL")
