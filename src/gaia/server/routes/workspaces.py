@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from gaia.server.deps import GaiaServices, get_services
 from gaia.server.schemas import CommandResponse, WorkspaceCreateRequest, WorkspaceResponse
 from gaia.workspaces import WorkspaceRecord
+from gaia.workspaces.project_store import ProjectConflict
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 ServicesDep = Annotated[GaiaServices, Depends(get_services)]
@@ -31,7 +32,10 @@ async def create_workspace(
             request.name,
             description=request.description,
             metadata=request.metadata,
+            workspace_id=str(request.workspace_id) if request.workspace_id is not None else None,
         )
+    except ProjectConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _workspace_response(workspace)

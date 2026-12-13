@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+
+from gaia.workspaces.project_schema import migrate_project_schema
+from gaia.workspaces.project_store import ProjectConflict, SQLiteProjectStore
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +34,7 @@ class SQLiteWorkspaceStore:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
+        self.projects = SQLiteProjectStore(self._connect)
 
     def create(
         self,
@@ -50,7 +55,23 @@ class SQLiteWorkspaceStore:
         )
         if not record.name:
             raise ValueError("workspace name must not be empty")
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
+            if workspace_id is not None:
+                # Optional caller-supplied identity makes workspace creation retryable.
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute(
+                    "SELECT * FROM workspaces WHERE workspace_id=?", (workspace_id,)
+                ).fetchone()
+                if row is not None:
+                    prior = self._from_row(row)
+                    if (
+                        prior.name != record.name
+                        or prior.description != record.description
+                        or json.dumps(prior.metadata, sort_keys=True)
+                        != json.dumps(record.metadata, sort_keys=True)
+                    ):
+                        raise ProjectConflict("workspace_id already used for a different workspace")
+                    return prior
             connection.execute(
                 """
                 INSERT INTO workspaces (
@@ -97,7 +118,7 @@ class SQLiteWorkspaceStore:
         }
 
     def _initialize(self) -> None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS workspaces (
@@ -110,10 +131,12 @@ class SQLiteWorkspaceStore:
                 )
                 """
             )
+            migrate_project_schema(connection)
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.db_path)
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
         return connection
 
     def _to_row(self, record: WorkspaceRecord) -> tuple[str, str, str, str, str, str]:
