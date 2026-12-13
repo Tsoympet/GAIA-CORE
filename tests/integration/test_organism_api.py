@@ -104,6 +104,22 @@ def test_organism_promotion_and_instruction_refusal(tmp_path: Path) -> None:
     assert integrity.json()["integrity_ok"] is True
     assert integrity.json()["cryptographic_immutability"] is False
 
+    deleted = client.post(f"/organism/memories/{source_id}/delete")
+    assert deleted.status_code == 200
+    assert deleted.json() == {
+        "memory_id": source_id,
+        "content_sha256": recorded.json()["memory"]["content_sha256"],
+        "content_removed": True,
+        "evidence_retained": True,
+    }
+    assert client.get("/organism/memories/search", params={"q": "hydrostatic"}).json()["hits"] == []
+    exported = client.get("/organism/export/local").json()
+    assert exported["memories"] == []
+    assert exported["deleted"] == [
+        {"memory_id": source_id, "content_sha256": recorded.json()["memory"]["content_sha256"]},
+        {"memory_id": candidate_id, "content_sha256": approved.json()["memory"]["content_sha256"]},
+    ]
+
     injected = client.post(
         "/organism/evidence",
         json={

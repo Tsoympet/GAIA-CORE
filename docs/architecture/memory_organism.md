@@ -124,9 +124,26 @@ Existing `/memory` routes are unchanged.
 
 ## Deletion
 
-Deletion clears memory text and sets status `deleted`. `content_sha256` is
-kept. Evidence bodies are not deleted by a memory deletion. Non-approved
-children that name the deleted memory as parent become `rejected`.
+Deleting a memory also deletes every direct and transitive dependent,
+including approved summaries and corrections. The store follows both
+`parent_memory_id` and every ID in `source_memory_json` in existing v3 rows.
+It follows references **from source to dependent**: co-sources and records
+that merely cite the same evidence are not deleted.
+
+One SQLite transaction clears the affected memory bodies, revokes approval,
+sets status `deleted`, and removes the retrieval documents and both sets of
+postings. Owner export keeps only IDs and original content hashes for deleted
+memories. Event headers and lineage remain; free-text notes, approver labels
+and reasons on affected events and reasons on incident contradiction links
+are removed. New deletion receipts identify the requested root and hash the
+reason instead of retaining the text. Repeating deletion does not change
+tombstones or duplicate receipts. Repeating a pre-fix v3 deletion also
+cleans up any previously missed descendants; opening a file does not run
+a bulk deletion.
+
+This is logical deletion from the live organism, not secure disk erasure.
+Raw evidence (including its body) is retained on its own retention policy.
+Backups, previous exports, and copies outside the organism are not rewritten.
 
 ## Current limitations
 

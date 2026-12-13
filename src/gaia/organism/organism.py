@@ -627,19 +627,22 @@ class MemoryOrganism:
             raise PromotionError("untrusted instructions cannot be approved")
         approved_knowledge = memory.category not in _NON_FACTUAL
         with self._transaction() as connection:
-            connection.execute(
+            updated = connection.execute(
                 """
                 UPDATE organism_memories
                 SET status = ?, approved_knowledge = ?, policy_effect = 'none', updated_at = ?
-                WHERE memory_id = ?
+                WHERE memory_id = ? AND status = ?
                 """,
                 (
                     MemoryStatus.APPROVED.value,
                     1 if approved_knowledge else 0,
                     _now().isoformat(),
                     memory_id,
+                    MemoryStatus.VALIDATED.value,
                 ),
             )
+            if not updated.rowcount:
+                raise PromotionError("approval requires a validated candidate")
             _event(
                 connection,
                 memory_id,
@@ -764,54 +767,67 @@ class MemoryOrganism:
         self._link_contradiction(memory_id, other_memory_id, reason)
 
     def delete(self, memory_id: str, reason: str) -> OrganismMemory:
-        """Remove memory text from retrieval and reject dependent drafts."""
-        memory = self.require(memory_id)
+        """Tombstone a memory and all its recorded descendants in one transaction."""
+        self.migrate()
         with self._transaction() as connection:
+            memory = self._get_memory(connection, memory_id)
+            if memory is None:
+                raise KeyError(f"unknown memory: {memory_id}")
+            _collect_deletion_set(connection, memory_id)
+
+            # Keep event headers and structured lineage, not operator-supplied text
+            # (including old v3 deletion reasons, which could quote the memory).
+            connection.execute(
+                """
+                UPDATE organism_events SET detail_json =
+                    json_remove(detail_json, '$.notes', '$.reason', '$.approver')
+                WHERE (memory_id IN deletion_set OR
+                       json_extract(detail_json, '$.correction_id') IN deletion_set OR
+                       json_extract(detail_json, '$.replacement_id') IN deletion_set) AND
+                    (json_type(detail_json, '$.notes') IS NOT NULL OR
+                     json_type(detail_json, '$.reason') IS NOT NULL OR
+                     json_type(detail_json, '$.approver') IS NOT NULL)
+                """
+            )
+            connection.execute(
+                """
+                UPDATE organism_contradictions SET reason = ''
+                WHERE (memory_id IN deletion_set OR other_memory_id IN deletion_set)
+                    AND reason != ''
+                """
+            )
+            receipt = {"source_memory_id": memory_id, "reason_sha256": sha256_text(reason)}
+            for row in connection.execute(
+                """
+                SELECT memory_id FROM organism_memories
+                WHERE memory_id IN deletion_set AND status != ?
+                """,
+                (MemoryStatus.DELETED.value,),
+            ):
+                _event(connection, str(row["memory_id"]), "deleted", receipt)
             connection.execute(
                 """
                 UPDATE organism_memories
-                SET status = ?, content = ?, updated_at = ?
-                WHERE memory_id = ?
+                SET status = ?, content = ?, approved_knowledge = 0, updated_at = ?
+                WHERE memory_id IN deletion_set AND (status != ? OR approved_knowledge != 0)
                 """,
-                (MemoryStatus.DELETED.value, self._seal(""), _now().isoformat(), memory_id),
+                (
+                    MemoryStatus.DELETED.value,
+                    self._seal(""),
+                    _now().isoformat(),
+                    MemoryStatus.DELETED.value,
+                ),
             )
-            _event(connection, memory_id, "deleted", {"reason": reason})
-            _drop_retrieval_index(connection, memory_id)
-            children = connection.execute(
-                """
-                SELECT memory_id, status FROM organism_memories
-                WHERE parent_memory_id = ?
-                """,
-                (memory_id,),
-            ).fetchall()
-            for child in children:
-                if str(child["status"]) in {
-                    MemoryStatus.RECORDED.value,
-                    MemoryStatus.CANDIDATE.value,
-                    MemoryStatus.VALIDATED.value,
-                }:
-                    connection.execute(
-                        """
-                        UPDATE organism_memories
-                        SET status = ?, updated_at = ?
-                        WHERE memory_id = ?
-                        """,
-                        (
-                            MemoryStatus.REJECTED.value,
-                            _now().isoformat(),
-                            str(child["memory_id"]),
-                        ),
-                    )
-                    _event(
-                        connection,
-                        str(child["memory_id"]),
-                        "rejected",
-                        {"reason": "source memory deleted"},
-                    )
-        deleted = self.require(memory_id)
-        if deleted.content_sha256 != memory.content_sha256:
-            raise PromotionError("deletion changed the content hash")
-        return deleted
+            for table in (
+                "organism_term_postings",
+                "organism_ngram_postings",
+                "organism_retrieval_docs",
+            ):
+                connection.execute(f"DELETE FROM {table} WHERE memory_id IN deletion_set")
+            deleted = self._get_memory(connection, memory_id)
+            if deleted is None or deleted.content_sha256 != memory.content_sha256:
+                raise PromotionError("deletion changed the content hash")
+            return deleted
 
     def search(
         self,
@@ -960,24 +976,29 @@ class MemoryOrganism:
         """Return one memory. Deleted memories omit content."""
         self.migrate()
         with self._read() as connection:
-            row = connection.execute(
-                "SELECT * FROM organism_memories WHERE memory_id = ?",
-                (memory_id,),
-            ).fetchone()
+            return self._get_memory(connection, memory_id)
+
+    def _get_memory(
+        self, connection: sqlite3.Connection, memory_id: str
+    ) -> OrganismMemory | None:
+        row = connection.execute(
+            "SELECT * FROM organism_memories WHERE memory_id = ?", (memory_id,)
+        ).fetchone()
         if row is None:
             return None
         return _memory_from_row(row, self.cipher)
 
     def export_owner(self, owner_id: str) -> dict[str, Any]:
         """Export retained memories and evidence citations for an owner."""
+        memories = self._all()
         retained = [
             memory.model_dump(mode="json")
-            for memory in self._all()
+            for memory in memories
             if memory.owner_id == owner_id and memory.status is not MemoryStatus.DELETED
         ]
         deleted = [
             {"memory_id": memory.memory_id, "content_sha256": memory.content_sha256}
-            for memory in self._all()
+            for memory in memories
             if memory.owner_id == owner_id and memory.status is MemoryStatus.DELETED
         ]
         return {
@@ -1083,6 +1104,13 @@ class MemoryOrganism:
         memory_id = str(uuid4())
         digest = sha256_text(content)
         with self._transaction() as connection:
+            # A deletion may have committed since proposal/correction read its inputs.
+            for source_id in set(source_memory_ids):
+                source = connection.execute(
+                    "SELECT status FROM organism_memories WHERE memory_id = ?", (source_id,)
+                ).fetchone()
+                if source is None or source["status"] == MemoryStatus.DELETED.value:
+                    raise PromotionError("missing or deleted memory cannot support a dependent")
             connection.execute(
                 """
                 INSERT INTO organism_memories (
@@ -1127,14 +1155,16 @@ class MemoryOrganism:
         detail: dict[str, Any],
     ) -> None:
         with self._transaction() as connection:
-            connection.execute(
+            updated = connection.execute(
                 """
                 UPDATE organism_memories
                 SET status = ?, updated_at = ?
-                WHERE memory_id = ?
+                WHERE memory_id = ? AND status != ?
                 """,
-                (status.value, _now().isoformat(), memory_id),
+                (status.value, _now().isoformat(), memory_id, MemoryStatus.DELETED.value),
             )
+            if not updated.rowcount:
+                raise PromotionError("deleted memory cannot change status")
             _event(connection, memory_id, event_type, detail)
 
     def _link_contradiction(self, memory_id: str, other_memory_id: str, reason: str) -> None:
@@ -1143,9 +1173,18 @@ class MemoryOrganism:
                 """
                 INSERT INTO organism_contradictions (
                     contradiction_id, memory_id, other_memory_id, reason, created_at
-                ) VALUES (?, ?, ?, ?, ?)
+                ) VALUES (:id, :left, :right, CASE WHEN EXISTS (
+                    SELECT 1 FROM organism_memories
+                    WHERE memory_id IN (:left, :right) AND status = 'deleted'
+                ) THEN '' ELSE :reason END, :now)
                 """,
-                (str(uuid4()), memory_id, other_memory_id, reason, _now().isoformat()),
+                {
+                    "id": str(uuid4()),
+                    "left": memory_id,
+                    "right": other_memory_id,
+                    "reason": reason,
+                    "now": _now().isoformat(),
+                },
             )
 
     def retrieval_index_stats(self) -> dict[str, int | bool]:
@@ -1247,6 +1286,28 @@ def _has_table(connection: sqlite3.Connection, name: str) -> bool:
         (name,),
     ).fetchone()
     return row is not None
+
+
+def _collect_deletion_set(connection: sqlite3.Connection, memory_id: str) -> None:
+    """Materialize v3 lineage once under the writer lock; UNION handles cycles/diamonds."""
+    connection.execute("CREATE TEMP TABLE deletion_set (memory_id TEXT PRIMARY KEY)")
+    connection.execute(
+        """
+        WITH RECURSIVE edges(parent, child) AS (
+            SELECT parent_memory_id, memory_id FROM organism_memories
+            WHERE parent_memory_id IS NOT NULL
+            UNION
+            SELECT source.value, m.memory_id
+            FROM organism_memories m, json_each(m.source_memory_json) source
+        ), descendants(id) AS (
+            SELECT ?
+            UNION
+            SELECT edges.child FROM edges JOIN descendants ON edges.parent = descendants.id
+        )
+        INSERT INTO deletion_set SELECT id FROM descendants
+        """,
+        (memory_id,),
+    )
 
 
 def _retrieval_index_ready(connection: sqlite3.Connection) -> bool:
