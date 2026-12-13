@@ -89,9 +89,13 @@ The organism keeps these classes separate: working, episodic, semantic,
 procedural, project, correction, user-preference, simulation, identity, and
 timeline. Preference and identity stay non-factual.
 
+Organism deletion now follows every recorded source-memory edge through
+derived summaries and removes their retrieval documents and postings in the
+same transaction. Raw evidence retains its separate retention policy.
+
 Still required: provenance, confidence, validation state, retention policy,
 contradictions, dependencies, and derived-record lineage on every important
-record. Deletion must include derived summaries and indexes.
+record.
 
 ## R4 — Living Project Intelligence
 
