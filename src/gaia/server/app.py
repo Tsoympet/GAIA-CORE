@@ -12,6 +12,8 @@ from pydantic import BaseModel, Field
 from gaia.core.runtime import GaiaRuntime, TaskRequest, create_runtime
 from gaia.memory import MemoryManager
 from gaia.memory.sqlite_graph import SQLiteFactGraph
+from gaia.memory.sqlite_index import SQLiteVectorIndex
+from gaia.memory.vector_store import InMemoryVectorStore
 from gaia.orchestrator.aggregator import AggregatedResponse
 from gaia.orchestrator.engine import OrchestrationPlan
 from gaia.server.deps import GaiaServices, get_services
@@ -48,22 +50,25 @@ def create_app(
     runtime: GaiaRuntime | None = None,
     *,
     fact_db: Path | None = None,
+    phase4_db: Path | None = None,
 ) -> FastAPI:
     """Create a configured GAIA FastAPI app.
 
     When ``runtime`` is omitted an in-memory kernel store is used. Production
     CLI/server entrypoints should pass a runtime created with
     ``DEFAULT_KERNEL_DB_PATH`` for durable goal persistence. Pass ``fact_db``
-    to keep symbolic facts, consent, and deletion requests in local SQLite.
-    Recall scores are unchanged and are not labeled as calibrated confidence.
+    to persist symbolic facts, consent, and deletion requests, and ``phase4_db``
+    to persist scoped records and their hashed vectors. Omitting either path
+    keeps that store in memory.
     """
     runtime = runtime or create_runtime(config_dir=Path("config"))
     app = FastAPI(title="GAIA Core Runtime", version="0.1.0")
     app.state.runtime = runtime
-    memory = (
-        MemoryManager(fact_graph=SQLiteFactGraph(fact_db))
-        if fact_db is not None
-        else MemoryManager()
+    memory = MemoryManager(
+        vector_store=(
+            SQLiteVectorIndex(phase4_db) if phase4_db is not None else InMemoryVectorStore()
+        ),
+        fact_graph=SQLiteFactGraph(fact_db) if fact_db is not None else None,
     )
     app.state.services = GaiaServices(
         permissions=runtime.permission_manager,

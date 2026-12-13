@@ -101,6 +101,10 @@ class MemoryStatusResponse(GaiaSchema):
     local_first: bool = True
     fact_store: str = "process"
     fact_store_durable: bool = False
+    vector_index: str = VECTOR_INDEX
+    scores_calibrated: bool = SCORES_CALIBRATED
+    score_note: str = SCORE_NOTE
+    durable: bool = False
 
 
 class SymbolicFactCreate(GaiaSchema):

@@ -77,7 +77,6 @@ async def recall_memory(
             content=record.content,
             score=score,
             created_at=record.created_at,
-            score_calibrated=SCORES_CALIBRATED,
         )
         for record, score in matches
     ]
