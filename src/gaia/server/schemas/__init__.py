@@ -8,6 +8,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from gaia.memory.indexer import SCORE_NOTE, SCORES_CALIBRATED, VECTOR_INDEX
+
 
 class GaiaSchema(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -58,6 +60,7 @@ class MemoryRecallHit(GaiaSchema):
     content: str
     score: float
     created_at: datetime
+    score_calibrated: bool = SCORES_CALIBRATED
 
 
 class MemoryRecordResponse(GaiaSchema):

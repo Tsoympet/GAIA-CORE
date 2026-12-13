@@ -8,7 +8,15 @@ from enum import StrEnum
 from typing import Any
 from uuid import uuid4
 
-from .indexer import MemoryIndexer
+from .indexer import (
+    MIN_VECTOR_SCORE,
+    SCORE_NOTE,
+    SCORES_CALIBRATED,
+    SQLITE_SCORE_NOTE,
+    SQLITE_VECTOR_INDEX,
+    VECTOR_INDEX,
+    MemoryIndexer,
+)
 from .policies import MemoryPolicy
 from .retriever import MemoryRetriever
 from .scoped import MemoryRecord, MemoryScope, ScopedMemory
@@ -111,6 +119,8 @@ class MemoryManager:
         self._require_write_consent(owner_id)
         record_metadata = {"index": index, **(metadata or {})}
         record = self.scoped[scope].add(content, owner_id, record_metadata)
+        if isinstance(self.vector_store, SQLiteVectorIndex):
+            self.vector_store.save_record(record)
         if index:
             self.indexer.index([record])
         return record
@@ -162,27 +172,24 @@ class MemoryManager:
         owner_id: str,
         limit: int = 5,
     ) -> list[tuple[MemoryRecord, float]]:
-        """Return retained records for an owner that match the query."""
+        """Rank retained records for an owner with the local vector index.
+
+        Scores are uncalibrated cosine similarity over hashed n-gram vectors.
+        They are not probabilities or confidence.
+        """
         if limit < 1:
             raise ValueError("limit must be positive")
-        needle = query.strip().lower()
+        needle = query.strip()
         if not needle:
             raise ValueError("query must not be empty")
+        window = max(self.vector_store.count(), 1)
         matches: list[tuple[MemoryRecord, float]] = []
-        seen: set[str] = set()
-        for scope in MemoryScope:
-            for record in self.list_scope(scope, owner_id):
-                if needle in record.content.lower():
-                    matches.append((record, 1.0))
-                    seen.add(record.record_id)
-                    if len(matches) >= limit:
-                        return matches
-        for result in self.retriever.retrieve(query, limit=max(limit * 5, limit)):
+        for result in self.retriever.retrieve(needle, limit=window):
+            if result.score < MIN_VECTOR_SCORE:
+                continue
             record_id = str(
                 result.document.metadata.get("record_id", result.document.document_id)
             )
-            if record_id in seen:
-                continue
             found = self._record_by_id(record_id)
             if (
                 found is None
@@ -191,7 +198,6 @@ class MemoryManager:
             ):
                 continue
             matches.append((found, float(result.score)))
-            seen.add(found.record_id)
             if len(matches) >= limit:
                 break
         return matches
