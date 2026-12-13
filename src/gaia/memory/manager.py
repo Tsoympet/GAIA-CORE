@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
+from threading import RLock
 from typing import Any
 from uuid import uuid4
 
@@ -22,7 +23,7 @@ from .retriever import MemoryRetriever
 from .scoped import MemoryRecord, MemoryScope, ScopedMemory
 from .sqlite_graph import SQLiteFactGraph, StoredDeletion
 from .sqlite_index import SQLiteVectorIndex
-from .symbolic import SymbolicFact, SymbolicMemory
+from .symbolic import FactEvidence, FactProvenance, SymbolicFact, SymbolicMemory
 from .vector_store import InMemoryVectorStore, VectorStore
 
 
@@ -87,6 +88,7 @@ class MemoryManager:
         default_factory=dict
     )
     fact_graph: SQLiteFactGraph | None = None
+    _fact_lock: RLock = field(default_factory=RLock, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         for scope in MemoryScope:
@@ -135,13 +137,11 @@ class MemoryManager:
 
     def grant_consent(self, owner_id: str) -> None:
         """Allow future memory writes for an owner."""
-        self.consent[owner_id] = MemoryConsent.GRANTED
-        self._persist_consent(owner_id)
+        self._set_consent(owner_id, MemoryConsent.GRANTED)
 
     def revoke_consent(self, owner_id: str) -> None:
         """Block future memory writes without deleting existing records."""
-        self.consent[owner_id] = MemoryConsent.REVOKED
-        self._persist_consent(owner_id)
+        self._set_consent(owner_id, MemoryConsent.REVOKED)
 
     def add_fact(
         self,
@@ -156,23 +156,49 @@ class MemoryManager:
         ``owner_id`` defaults to ``default``, matching memory writes. A missing
         consent record is allowed. Confidence is not a calibrated probability.
         """
-        self._require_write_consent(owner_id)
-        fact = self.symbolic.add(
-            SymbolicFact(
-                subject,
-                predicate,
-                object_value,
-                confidence,
-                owner_id=owner_id,
-            )
-        )
-        if self.fact_graph is not None:
-            self.fact_graph.save_fact(fact)
-        return fact
+        with self._fact_lock:
+            self._require_write_consent(owner_id)
+            fact = SymbolicFact(subject, predicate, object_value, confidence, owner_id=owner_id)
+            if self.fact_graph is not None:
+                self.fact_graph.save_fact(fact)
+            return self.symbolic.add(fact)
 
-    def list_facts(self) -> list[SymbolicFact]:
-        """Return every symbolic fact currently stored."""
-        return list(self.symbolic.facts.values())
+    def list_facts(self, owner_id: str | None = None) -> list[SymbolicFact]:
+        """Return all facts for compatibility, or just those explicitly owned."""
+        if self.fact_graph is not None:
+            return self.fact_graph.load_facts(owner_id)
+        with self._fact_lock:
+            return [
+                f
+                for f in self.symbolic.facts.values()
+                if owner_id is None or f.owner_id == owner_id
+            ]
+
+    def cite_fact(
+        self,
+        owner_id: str,
+        fact_id: str,
+        evidence_id: str,
+        source_ref: str,
+        excerpt: str,
+        contradicts_fact_id: str | None = None,
+    ) -> FactEvidence:
+        """Record a source supporting this claim, optionally challenging another."""
+        with self._fact_lock:
+            self._require_write_consent(owner_id)
+            item = FactEvidence(
+                owner_id, fact_id, evidence_id, source_ref, excerpt, contradicts_fact_id
+            )
+            if self.fact_graph is not None:
+                return self.fact_graph.cite(item)
+            return self.symbolic.cite(item)
+
+    def fact_provenance(self, owner_id: str, fact_id: str) -> FactProvenance:
+        """Review incoming and outgoing citations without changing the claim."""
+        if self.fact_graph is not None:
+            return self.fact_graph.provenance(owner_id, fact_id)
+        with self._fact_lock:
+            return self.symbolic.provenance(owner_id, fact_id)
 
     def recall(
         self,
@@ -288,17 +314,21 @@ class MemoryManager:
             if request.status == DeletionRequestStatus.PENDING
         )
         durable_vectors = isinstance(self.vector_store, SQLiteVectorIndex)
+        with self._fact_lock:
+            consent = {owner: state.value for owner, state in self.consent.items()}
+            if self.fact_graph is not None:
+                consent.update(self.fact_graph.load_consent())
+                fact_count = self.fact_graph.fact_count()
+            else:
+                fact_count = len(self.symbolic.facts)
         return MemoryStatus(
             scopes={
                 scope.value: len(memory.records)
                 for scope, memory in self.scoped.items()
             },
             indexed_documents=self.vector_store.count(),
-            symbolic_facts=len(self.symbolic.facts),
-            consent_records={
-                owner: state.value
-                for owner, state in self.consent.items()
-            },
+            symbolic_facts=fact_count,
+            consent_records=consent,
             pending_deletion_requests=pending,
             retention_days=self.policy.retention_days,
             fact_store="sqlite-facts" if self.fact_graph is not None else "process",
@@ -310,12 +340,15 @@ class MemoryManager:
 
     def _require_write_consent(self, owner_id: str) -> None:
         """Refuse a write when this owner has revoked consent."""
-        if self.consent.get(owner_id) == MemoryConsent.REVOKED:
+        persisted = self.fact_graph.owner_consent(owner_id) if self.fact_graph else None
+        if (persisted or self.consent.get(owner_id)) == MemoryConsent.REVOKED:
             raise PermissionError(f"memory consent revoked for owner: {owner_id}")
 
-    def _persist_consent(self, owner_id: str) -> None:
-        if self.fact_graph is not None:
-            self.fact_graph.save_consent(owner_id, self.consent[owner_id].value)
+    def _set_consent(self, owner_id: str, state: MemoryConsent) -> None:
+        with self._fact_lock:
+            if self.fact_graph is not None:
+                self.fact_graph.save_consent(owner_id, state.value)
+            self.consent[owner_id] = state
 
     def _persist_deletion(self, request: MemoryDeletionRequest) -> None:
         if self.fact_graph is None:

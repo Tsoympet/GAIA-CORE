@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from gaia.memory.symbolic import SymbolicFact
+from gaia.memory.symbolic import EvidenceConflict, FactEvidence, FactProvenance, SymbolicFact
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,21 +39,37 @@ class SQLiteFactGraph:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
-    def load_facts(self) -> list[SymbolicFact]:
-        """Return every stored fact, including facts with no owner."""
+    def load_facts(self, owner_id: str | None = None) -> list[SymbolicFact]:
+        """Without a filter, preserve the legacy inventory including unowned facts."""
         with self._connect() as connection:
             rows = connection.execute(
-                """
-                SELECT fact_id, subject, predicate, object, confidence,
-                       metadata_json, created_at, owner_id
-                FROM symbolic_facts
-                """
+                "SELECT * FROM symbolic_facts"
+                + (" WHERE owner_id = ?" if owner_id is not None else "")
+                + " ORDER BY rowid",
+                () if owner_id is None else (owner_id,),
             ).fetchall()
         return [_fact_from_row(row) for row in rows]
 
-    def save_fact(self, fact: SymbolicFact) -> None:
-        """Insert or replace one symbolic fact."""
+    def fact_count(self) -> int:
         with self._connect() as connection:
+            return int(connection.execute("SELECT count(*) FROM symbolic_facts").fetchone()[0])
+
+    def save_fact(self, fact: SymbolicFact) -> None:
+        """Upsert an uncited fact; a receipt pins the claims at both ends."""
+        with self._write_for(fact.owner_id) as connection:
+            row = connection.execute(
+                "SELECT * FROM symbolic_facts WHERE fact_id = ?", (fact.fact_id,)
+            ).fetchone()
+            if row is not None:
+                if row["owner_id"] != fact.owner_id:
+                    raise EvidenceConflict("cannot reassign a symbolic fact")
+                if _fact_from_row(row) == fact:
+                    return
+                if connection.execute(
+                    "SELECT 1 FROM fact_evidence WHERE fact_id = ? OR contradicts_fact_id = ?",
+                    (fact.fact_id, fact.fact_id),
+                ).fetchone():
+                    raise EvidenceConflict("cannot replace a fact referenced by a citation")
             connection.execute(
                 """
                 INSERT INTO symbolic_facts (
@@ -79,6 +97,63 @@ class SQLiteFactGraph:
                 ),
             )
 
+    @contextmanager
+    def _write_for(self, owner_id: str | None) -> Iterator[sqlite3.Connection]:
+        with self._connect() as connection:
+            # Serialize the authoritative consent check, ownership checks and write
+            # with revocations and other writers (including other serving processes).
+            connection.execute("BEGIN IMMEDIATE")
+            state = connection.execute(
+                "SELECT state FROM memory_consent WHERE owner_id = ?", (owner_id,)
+            ).fetchone()
+            if state is not None and state["state"] == "revoked":
+                raise PermissionError(f"memory consent revoked for owner: {owner_id}")
+            yield connection
+
+    def cite(self, item: FactEvidence) -> FactEvidence:
+        with self._write_for(item.owner_id) as connection:
+            _require_owned_fact(connection, item.owner_id, item.fact_id)
+            if item.contradicts_fact_id is not None:
+                _require_owned_fact(connection, item.owner_id, item.contradicts_fact_id)
+            previous = connection.execute(
+                "SELECT * FROM fact_evidence WHERE fact_id = ? AND evidence_id = ?",
+                (item.fact_id, item.evidence_id),
+            ).fetchone()
+            if previous is not None:
+                return _evidence_from_row(previous).replay(item)
+            connection.execute(
+                """
+                INSERT INTO fact_evidence
+                  (owner_id, fact_id, evidence_id, source_ref, excerpt, contradicts_fact_id,
+                   recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    item.owner_id,
+                    item.fact_id,
+                    item.evidence_id,
+                    item.source_ref,
+                    item.excerpt,
+                    item.contradicts_fact_id,
+                    item.recorded_at.isoformat(),
+                ),
+            )
+        return item
+
+    def provenance(self, owner_id: str, fact_id: str) -> FactProvenance:
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            _require_owned_fact(connection, owner_id, fact_id)
+            rows = connection.execute(
+                """
+                SELECT * FROM fact_evidence
+                WHERE owner_id = ? AND (fact_id = ? OR contradicts_fact_id = ?) ORDER BY rowid
+                """,
+                (owner_id, fact_id, fact_id),
+            ).fetchall()
+        return FactProvenance.from_receipts(
+            owner_id, fact_id, [_evidence_from_row(r) for r in rows]
+        )
+
     def load_consent(self) -> dict[str, str]:
         """Return owner id to consent state."""
         with self._connect() as connection:
@@ -86,6 +161,13 @@ class SQLiteFactGraph:
                 "SELECT owner_id, state FROM memory_consent"
             ).fetchall()
         return {str(row["owner_id"]): str(row["state"]) for row in rows}
+
+    def owner_consent(self, owner_id: str) -> str | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT state FROM memory_consent WHERE owner_id = ?", (owner_id,)
+            ).fetchone()
+        return None if row is None else str(row["state"])
 
     def save_consent(self, owner_id: str, state: str) -> None:
         """Insert or replace one owner's consent state."""
@@ -141,6 +223,7 @@ class SQLiteFactGraph:
 
     def _initialize(self) -> None:
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS symbolic_facts (
@@ -157,6 +240,32 @@ class SQLiteFactGraph:
             )
             # CREATE TABLE IF NOT EXISTS does not add columns to an existing file.
             _ensure_fact_owner_column(connection)
+            # Composite FKs make it impossible to link claims from different owners.
+            connection.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS symbolic_facts_owned "
+                "ON symbolic_facts (owner_id, fact_id)"
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS fact_evidence (
+                    owner_id TEXT NOT NULL,
+                    fact_id TEXT NOT NULL,
+                    evidence_id TEXT NOT NULL,
+                    source_ref TEXT NOT NULL,
+                    excerpt TEXT NOT NULL,
+                    contradicts_fact_id TEXT CHECK (contradicts_fact_id != fact_id),
+                    recorded_at TEXT NOT NULL,
+                    PRIMARY KEY (fact_id, evidence_id),
+                    FOREIGN KEY (owner_id, fact_id) REFERENCES symbolic_facts (owner_id, fact_id),
+                    FOREIGN KEY (owner_id, contradicts_fact_id)
+                        REFERENCES symbolic_facts (owner_id, fact_id)
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS fact_evidence_challenged ON "
+                "fact_evidence (contradicts_fact_id)"
+            )
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS memory_consent (
@@ -181,8 +290,28 @@ class SQLiteFactGraph:
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.db_path)
+        connection.execute("PRAGMA foreign_keys = ON")
         connection.row_factory = sqlite3.Row
         return connection
+
+
+def _require_owned_fact(connection: sqlite3.Connection, owner_id: str, fact_id: str) -> None:
+    if not connection.execute(
+        "SELECT 1 FROM symbolic_facts WHERE owner_id = ? AND fact_id = ?", (owner_id, fact_id)
+    ).fetchone():
+        raise KeyError("fact not found")
+
+
+def _evidence_from_row(row: sqlite3.Row) -> FactEvidence:
+    return FactEvidence(
+        owner_id=row["owner_id"],
+        fact_id=row["fact_id"],
+        evidence_id=row["evidence_id"],
+        source_ref=row["source_ref"],
+        excerpt=row["excerpt"],
+        contradicts_fact_id=row["contradicts_fact_id"],
+        recorded_at=datetime.fromisoformat(row["recorded_at"]),
+    )
 
 
 def _ensure_fact_owner_column(connection: sqlite3.Connection) -> None:
