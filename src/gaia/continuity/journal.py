@@ -97,7 +97,7 @@ class ContinuityJournal:
         self.runtime_environment: (
             Callable[[], tuple[str, dict[str, Any], dict[str, Any]]] | None
         ) = None
-        self._grants: dict[str, str] = {}
+        self._grants: dict[str, tuple[str, str]] = {}
         self._recent: deque[ContinuityEvent] = deque(maxlen=256)
         if recovery is not None:
             self._emit(
@@ -382,7 +382,12 @@ class ContinuityJournal:
 
     def approval_is_live(self, task_id: str, fingerprint: str) -> bool:
         """Return whether this process granted approval for the exact action."""
-        return self._grants.get(task_id) == fingerprint
+        grant = self._grants.get(task_id)
+        return (
+            grant is not None
+            and grant[0] == fingerprint
+            and not self.store.approval_expired(grant[1])
+        )
 
     def grant(self, goal: Goal, approver: str) -> ApprovalEvent:
         """Record a non-reusable approval and keep the grant in memory only."""
@@ -399,7 +404,7 @@ class ContinuityJournal:
             decision="approve",
             process_nonce=self.process_nonce,
         )
-        self._grants[task.task_id] = task.action_fingerprint
+        self._grants[task.task_id] = (task.action_fingerprint, event.approval_id)
         self._emit(
             "approval_recorded",
             {

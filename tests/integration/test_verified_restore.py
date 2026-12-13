@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from gaia.continuity.codec import canonical_json, sha256_text
 from gaia.continuity.errors import ContinuityIntegrityError
+from gaia.continuity.records import Checkpoint
 from gaia.continuity.schema import SCHEMA_VERSION
 from gaia.continuity.store import ContinuityStore
 from gaia.core.runtime import GaiaRuntime, create_runtime
@@ -167,6 +168,25 @@ def test_stale_session_deletion_and_terminal_decisions_refused(tmp_path: Path) -
     with pytest.raises(ContinuityIntegrityError, match="resurrect"):
         runtime.rollback_checkpoint(source)
     assert not journal.store.get_goal(goal)
+
+
+def test_journal_only_witness_failure_does_not_restore_approval(tmp_path: Path) -> None:
+    runtime = _runtime(tmp_path)
+    runtime.kernel.policy.security_policy = _Wait()
+    goal = asyncio.run(runtime.kernel.run("Wait", "s")).goal
+    journal = runtime.kernel.continuity
+    assert journal
+    source = journal.store.list_checkpoints()[-1].checkpoint_id
+    event = journal.grant(goal, "human")
+    assert journal.approval_is_live(event.task_id, event.action_fingerprint)
+
+    def fail(_: Checkpoint) -> None:
+        raise OSError("secondary witness unavailable")
+
+    journal.store.checkpoint_witness = fail
+    with pytest.raises(OSError):
+        journal.rollback(source, kernel_id="direct journal caller")
+    assert not journal.approval_is_live(event.task_id, event.action_fingerprint)
 
 
 @pytest.mark.parametrize("changed", ["neither", "kernel", "journal"])

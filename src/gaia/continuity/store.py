@@ -1343,6 +1343,14 @@ class ContinuityStore:
             )
         return event
 
+    def approval_expired(self, approval_id: str) -> bool:
+        """A missing/expired audit event can veto, but never issue, a local grant."""
+        with self._read() as db:
+            row = db.execute(
+                "SELECT expired FROM approval_events WHERE approval_id = ?", (approval_id,)
+            ).fetchone()
+            return row is None or bool(row[0])
+
     def list_approval_events(self) -> list[ApprovalEvent]:
         """Return approval audit events. None of them authorize execution."""
         self.migrate()
