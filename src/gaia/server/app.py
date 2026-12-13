@@ -17,6 +17,7 @@ from gaia.memory.sqlite_index import SQLiteVectorIndex
 from gaia.memory.vector_store import InMemoryVectorStore
 from gaia.orchestrator.aggregator import AggregatedResponse
 from gaia.orchestrator.engine import OrchestrationPlan
+from gaia.research.store import DEFAULT_RESEARCH_DB, CampaignStore
 from gaia.server.deps import GaiaServices, get_services
 from gaia.server.routes import ROUTERS
 
@@ -52,6 +53,7 @@ def create_app(
     *,
     fact_db: Path | None = None,
     phase4_db: Path | None = None,
+    research_db: Path = DEFAULT_RESEARCH_DB,
 ) -> FastAPI:
     """Create a configured GAIA FastAPI app.
 
@@ -72,6 +74,7 @@ def create_app(
         allow_headers=["Content-Type"],
     )
     app.state.runtime = runtime
+    app.state.research = CampaignStore(research_db)  # Opens on first research operation only.
     memory = MemoryManager(
         vector_store=(
             SQLiteVectorIndex(phase4_db) if phase4_db is not None else InMemoryVectorStore()

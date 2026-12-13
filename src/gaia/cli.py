@@ -8,6 +8,8 @@ import typer
 from rich.console import Console
 
 from gaia.core.runtime import DEFAULT_KERNEL_DB_PATH, RuntimeStatus, TaskRequest, create_runtime
+from gaia.research.cli import app as research_app
+from gaia.research.store import DEFAULT_RESEARCH_DB
 from gaia.security.field_cipher import (
     DataKeyError,
     FieldCipher,
@@ -22,6 +24,7 @@ DEFAULT_FACT_DB = Path(".gaia/facts.sqlite3")
 DEFAULT_PHASE4_DB = Path(".gaia/phase4.sqlite3")
 
 app = typer.Typer(help="GAIA autonomous intelligence platform CLI.")
+app.add_typer(research_app, name="research")
 console = Console()
 
 
@@ -71,6 +74,7 @@ def serve(
     data_key_file: Path | None = None,
     repository_root: Path | None = None,
     phase4_db: Path = DEFAULT_PHASE4_DB,
+    research_db: Path = DEFAULT_RESEARCH_DB,
 ) -> None:
     """Run the GAIA API server with durable kernel, scoped memory, and facts."""
     import uvicorn
@@ -83,7 +87,10 @@ def serve(
         data_key=_load_data_key(data_key_file),
         repository_root=repository_root,
     )
-    uvicorn.run(create_app(runtime, phase4_db=phase4_db, fact_db=fact_db), host=host, port=port)
+    uvicorn.run(
+        create_app(runtime, phase4_db=phase4_db, fact_db=fact_db, research_db=research_db),
+        host=host, port=port,
+    )
 
 
 @app.command()

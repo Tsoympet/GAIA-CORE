@@ -1,0 +1,2 @@
+# The frozen manifest pins the exact checked-out bytes, including line endings.
+*.txt text eol=lf

@@ -1,0 +1,4 @@
+Offline catalog fixture A; item P-17. This is sample data.
+item: postcard
+shelf: cedar
+finish: matte

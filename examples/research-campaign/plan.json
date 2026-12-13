@@ -1,0 +1,12 @@
+{
+  "question": "Do the two sample P-17 catalog cards agree on item type, shelf and finish?",
+  "hypotheses": [
+    {"field": "item", "predicted": "postcard"},
+    {"field": "shelf", "predicted": "cedar"},
+    {"field": "finish", "predicted": "matte"}
+  ],
+  "sources": [
+    {"id": "card-a", "origin": "examples/research-campaign/card-a.txt", "sha256": "0cf14ac9f43beec449b3c5866288a27036517d0c373b23fc6fb4c50325eae3fe"},
+    {"id": "card-b", "origin": "examples/research-campaign/card-b.txt", "sha256": "983737a8dcf606d050b8086b9e2242f06863fa184ee72a18c723adc660c8ec75"}
+  ]
+}

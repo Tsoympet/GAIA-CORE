@@ -1,0 +1,4 @@
+Offline catalog fixture B; item P-17. This is sample data.
+item: postcard
+shelf: elm
+No finish entry was supplied on this card.
