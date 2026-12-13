@@ -22,6 +22,7 @@ export default defineConfig({
       '/models': 'http://127.0.0.1:8000',
       '/tools': 'http://127.0.0.1:8000',
       '/workspaces': 'http://127.0.0.1:8000',
+      '/research': 'http://127.0.0.1:8000',
       '/self-model': 'http://127.0.0.1:8000',
       '/metacognition': 'http://127.0.0.1:8000',
       '/dreaming': 'http://127.0.0.1:8000',

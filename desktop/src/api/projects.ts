@@ -46,7 +46,7 @@ export class ProjectApiError extends Error {
   }
 }
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+async function requestResponse(path: string, options?: RequestInit) {
   const response = await fetch(`${API_BASE}${path}`, options);
   if (!response.ok) {
     const body = await response.json().catch(() => null);
@@ -55,7 +55,21 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       : Array.isArray(detail) ? detail.map(issue => issue.msg).join('; ') : '';
     throw new ProjectApiError(response.status, message || `Request failed (${response.status}).`);
   }
-  return response.json();
+  return response;
+}
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  return (await requestResponse(path, options)).json();
+}
+
+async function reportText(path: string, signal: AbortSignal) {
+  const response = await requestResponse(path, { signal, headers: { Accept: 'text/plain' } });
+  if (response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'text/plain') {
+    throw new Error('Expected a plain-text report from the runtime.');
+  }
+  const text = await response.text();
+  if (!text.trim()) throw new Error('The runtime returned an empty report.');
+  return text;
 }
 
 function post<T>(path: string, body: object) {
@@ -126,6 +140,67 @@ export async function listCatalog(workspace: string, signal: AbortSignal) {
 
 function recordPath(workspace: string, id: string) {
   return `${base(workspace)}/records/${encodeURIComponent(id)}`;
+}
+
+export interface ResearchScope {
+  owner: string;
+  project: string;
+}
+
+export interface ResearchRevision {
+  revision: number;
+  snapshot_sha256: string;
+  state: 'pending_review' | 'changes_requested' | 'accepted';
+}
+
+export interface ReportPinInput extends ResearchScope {
+  campaign: string;
+  revision: number;
+  snapshot_sha256: string;
+  evidence_revision: number;
+}
+
+export interface ReportPin extends ReportPinInput {
+  pin_id: string;
+  workspace_id: string;
+  record_id: string;
+  created_at: string;
+}
+
+function campaignsPath({ owner, project }: ResearchScope) {
+  return `/research/${encodeURIComponent(owner)}/${encodeURIComponent(project)}/campaigns`;
+}
+
+export function listCampaigns(scope: ResearchScope, signal: AbortSignal) {
+  return request<string[]>(campaignsPath(scope), { signal });
+}
+
+function campaignPath(scope: ResearchScope, campaign: string) {
+  return `${campaignsPath(scope)}/${encodeURIComponent(campaign)}`;
+}
+
+export function getCampaign(scope: ResearchScope, campaign: string, signal: AbortSignal) {
+  return request<{ history: ResearchRevision[] }>(campaignPath(scope, campaign), { signal });
+}
+
+export function getResearchReportText(scope: ResearchScope, campaign: string, revision: number, signal: AbortSignal) {
+  return reportText(`${campaignPath(scope, campaign)}/reports/${revision}/text`, signal);
+}
+
+function pinsPath(workspace: string, recordId: string) {
+  return `${recordPath(workspace, recordId)}/report-pins`;
+}
+
+export function listReportPins(workspace: string, recordId: string, signal: AbortSignal) {
+  return request<ReportPin[]>(pinsPath(workspace, recordId), { signal });
+}
+
+export function createReportPin(workspace: string, recordId: string, body: ReportPinInput) {
+  return post<ReportPin>(pinsPath(workspace, recordId), body);
+}
+
+export function getPinnedReportText(pin: ReportPin, signal: AbortSignal) {
+  return reportText(`${pinsPath(pin.workspace_id, pin.record_id)}/${encodeURIComponent(pin.pin_id)}/text`, signal);
 }
 
 export function getRecord(workspace: string, id: string, signal: AbortSignal) {

@@ -29,6 +29,7 @@
 }
 .projectText dt { color: #8fb4c9; font-size: .85rem; margin-top: 12px; }
 .projectText dd { white-space: pre-wrap; margin: 4px 0; }
+.projectReportText { max-height: 28rem; overflow: auto; }
 .projectExcerpt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .projectLinks { padding-left: 1.3rem; }
 .projectsPage button.projectRef { display: inline; padding: 0; border: 0; background: none; color: #5eead4; text-decoration: underline; }

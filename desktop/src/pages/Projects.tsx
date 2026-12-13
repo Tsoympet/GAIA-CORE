@@ -4,6 +4,7 @@ import {
   type ProjectLink, type ProjectRecord, type RecordKind, type Workspace,
 } from '../api/projects';
 import { kindLabels, ProjectRecordEditor, RecordText } from '../components/ProjectRecordEditor';
+import { ResearchReports } from '../components/ResearchReports';
 import { QueryStatus, useProjectAction, useProjectQuery } from '../components/projectRequests';
 import './projects.css';
 
@@ -30,6 +31,8 @@ export function ProjectsPage() {
       <p className="eyebrow">Mission control</p>
       <h1>Projects</h1>
       <p>Track what a project requires, why decisions were made, and the evidence behind them.</p>
+      <p className="muted">To inspect or pin research reports, choose a workspace and open a saved evidence
+        record. Its Research reports panel is in the record inspector.</p>
     </div></header>
     <section className="kernelPanel">
       <h2>Workspace</h2>
@@ -159,6 +162,7 @@ function RecordInspector({ workspace, id, version, catalog, select, changed }: {
     {editing && <div className="projectSection"><ProjectRecordEditor initial={editing} latest={record} workspace={workspace}
       onConflict={changed} onCancel={() => setEditing(undefined)}
       onSaved={() => { setEditing(undefined); changed(); }} /></div>}
+    {record?.content.kind === 'evidence' && <ResearchReports key={record.revision} record={record} />}
     {detail.data && <RecordLinks record={detail.data.record} links={detail.data.links}
       catalog={catalog} select={select} changed={changed} />}
   </>;
