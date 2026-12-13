@@ -57,6 +57,43 @@ different payload, target or precondition returns 409. Invalid content/edges
 return 422 and out-of-scope/missing records or workspaces return 404. Graph
 operations are scoped to one workspace; that scope is not user authentication.
 
+## Cite an accepted research report
+
+Start the runtime with the same research database used for the
+[offline catalog inquiry](../../examples/research-campaign/README.md), for example
+`gaia serve --research-db .gaia/catalog-demo.sqlite3`. In **Projects**, select
+your destination workspace and open an **evidence** record. Use its research
+reports panel to look up owner `ana`, research project `catalog`, campaign
+`trial`. Preview revision 1 to see why changes were requested; preview the accepted
+revision 2 and pin it. Use the evidence record's existing **supports** link to
+connect it to a requirement or decision.
+
+The research namespace is explicitly selected; it is not guessed from a
+workspace name or UUID. The server verifies the frozen baseline, source hashes,
+findings, exact snapshot digest and accepted review. The pin contains only
+coordinates and creation time, **not** source bodies, findings, review notes,
+or a copy of the workspace. An accepted report may itself document incomplete
+or conflicting findings. Pinning does not endorse a hypothesis.
+
+With `B = P/records/{evidence_id}/report-pins`:
+
+- `POST B`: `{owner, project, campaign, revision, snapshot_sha256, evidence_revision}`.
+  `revision` is the report revision; `evidence_revision` must be the current
+  record revision for a new pin. An identical retry returns the original pin,
+  even after a later edit. Missing IDs return 404, non-evidence destinations
+  return 422, and stale revisions, mismatched digests or unaccepted reviews
+  return 409. Corrupt stored research fails verification rather than being cited.
+- `GET B`: list this record's durable pins, each with its own `pin_id` and the
+  **original** evidence revision. A later edit doesn't move its citation.
+- `GET B/{pin_id}/text`: re-read and re-verify the pinned revision from the
+  research store, then return a plain-text report. A pin can be listed with
+  the research store offline, but it is not an offline copy of the report.
+
+The independent citation table adds no new variant to R4's existing record,
+edge, or history responses. Backup both SQLite stores to preserve resolvable
+citations. Scopes are trusted-local namespaces, not authenticated identities;
+integrity checks do not attest authorship.
+
 ## Storage and limits
 
 Opening a pre-R4 database transactionally adds version 1 project tables without

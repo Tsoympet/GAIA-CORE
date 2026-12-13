@@ -13,9 +13,11 @@ from gaia.workspaces.project_models import (
     CreateRecord,
     Decision,
     Kind,
+    PinReport,
     ProjectLink,
     ProjectRecord,
     RecordDetail,
+    ReportPin,
     Requirement,
     ReviseRecord,
 )
@@ -39,6 +41,11 @@ _EVENTS = """
     JOIN project_nodes n USING(workspace_id, record_id, kind)
 """
 _DETAIL_KEY = {"requirement": "acceptance", "decision": "rationale", "evidence": "source"}
+_PINS = (
+    "SELECT pin_id, workspace_id, record_id, evidence_revision, owner, project, campaign,"
+    " revision, snapshot_sha256, created_at FROM project_report_pins"
+    " WHERE workspace_id=? AND record_id=?"
+)
 
 
 def _detail_text(content: Content) -> str:
@@ -85,6 +92,13 @@ def _latest(db: sqlite3.Connection, workspace_id: str, record_id: UUID) -> Proje
     if row is None:
         raise ProjectNotFound("record not found in workspace")
     return _record(row)
+
+
+def _evidence(db: sqlite3.Connection, workspace_id: str, record_id: UUID) -> ProjectRecord:
+    record = _latest(db, workspace_id, record_id)
+    if record.content.kind != "evidence":
+        raise InvalidChange("only evidence records can cite research reports")
+    return record
 
 
 class SQLiteProjectStore:
@@ -247,6 +261,66 @@ class SQLiteProjectStore:
                 (*key, source.content.kind, target.content.kind, now.isoformat()),
             )
             return ProjectLink(**request.model_dump(), created_at=now)
+
+    def pin_report(self, workspace_id: str, record_id: UUID, request: PinReport) -> ReportPin:
+        """Attach an already verified research snapshot to the displayed evidence revision."""
+        with self._transaction(workspace_id, write=True) as db:
+            record = _evidence(db, workspace_id, record_id)
+            identity = (
+                workspace_id,
+                str(record_id),
+                request.evidence_revision,
+                request.owner,
+                request.project,
+                request.campaign,
+                request.revision,
+            )
+            previous = db.execute(
+                _PINS + " AND evidence_revision=? AND owner=? AND project=?"
+                " AND campaign=? AND revision=?",
+                identity,
+            ).fetchone()
+            if previous is not None:
+                pin = ReportPin.model_validate(dict(previous))
+                if pin.snapshot_sha256 != request.snapshot_sha256:
+                    raise ProjectConflict("a different digest was pinned for this revision")
+                return pin
+            if record.revision != request.evidence_revision:
+                raise ProjectConflict(
+                    f"stale evidence revision; current revision: {record.revision}"
+                )
+            pin = ReportPin(
+                **request.model_dump(),
+                workspace_id=workspace_id,
+                record_id=record_id,
+                pin_id=uuid4(),
+                created_at=datetime.now(UTC),
+            )
+            db.execute(
+                "INSERT INTO project_report_pins (workspace_id,record_id,evidence_revision,"
+                "owner,project,campaign,revision,snapshot_sha256,pin_id,created_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (*identity, pin.snapshot_sha256, str(pin.pin_id), pin.created_at.isoformat()),
+            )
+            return pin
+
+    def report_pins(self, workspace_id: str, record_id: UUID) -> list[ReportPin]:
+        with self._transaction(workspace_id) as db:
+            _evidence(db, workspace_id, record_id)
+            rows = db.execute(
+                _PINS + " ORDER BY evidence_revision, created_at, pin_id",
+                (workspace_id, str(record_id)),
+            )
+            return [ReportPin.model_validate(dict(row)) for row in rows]
+
+    def get_report_pin(self, workspace_id: str, record_id: UUID, pin_id: UUID) -> ReportPin:
+        with self._transaction(workspace_id) as db:
+            row = db.execute(
+                _PINS + " AND pin_id=?", (workspace_id, str(record_id), str(pin_id))
+            ).fetchone()
+            if row is None:
+                raise ProjectNotFound("report pin not found for this evidence record")
+            return ReportPin.model_validate(dict(row))
 
     def history(
         self,

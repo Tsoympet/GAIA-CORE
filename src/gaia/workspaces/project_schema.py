@@ -72,3 +72,24 @@ def migrate_project_schema(db: sqlite3.Connection) -> None:
         db.execute("INSERT INTO project_schema VALUES (1, 1)")
     elif row[0] != 1:
         raise ValueError(f"unsupported workspace project schema version: {row[0]}")
+
+    # Independent extension: no change to the v1 project tables, events, or version.
+    # A standalone R4 process can still open and write its original graph.
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS project_report_pins (
+            pin_id TEXT PRIMARY KEY NOT NULL,
+            workspace_id TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'evidence' CHECK(kind='evidence'),
+            evidence_revision INTEGER NOT NULL,
+            owner TEXT NOT NULL, project TEXT NOT NULL, campaign TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            snapshot_sha256 TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(workspace_id, record_id, evidence_revision, owner, project, campaign, revision),
+            FOREIGN KEY(workspace_id, record_id, kind)
+                REFERENCES project_nodes(workspace_id, record_id, kind),
+            FOREIGN KEY(workspace_id, record_id, evidence_revision)
+                REFERENCES project_changes(workspace_id, record_id, revision)
+        )
+    """)

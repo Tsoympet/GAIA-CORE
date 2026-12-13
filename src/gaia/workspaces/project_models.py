@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from gaia.research.models import CampaignKey, Digest, Revision
+
 Kind = Literal["requirement", "decision", "evidence"]
 Relation = Literal["addresses", "supports"]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -70,6 +72,24 @@ class ProjectLink(CreateLink):
 class RecordDetail(ProjectModel):
     record: ProjectRecord
     links: list[ProjectLink]
+
+
+class PinReport(CampaignKey):
+    """Coordinates only. No findings, source text or workspace descriptor is accepted."""
+
+    evidence_revision: int = Field(strict=True, ge=1, le=2**63 - 1)
+    revision: Revision = Field(strict=True)
+    snapshot_sha256: Digest
+
+    def campaign_key(self) -> CampaignKey:
+        return CampaignKey(owner=self.owner, project=self.project, campaign=self.campaign)
+
+
+class ReportPin(PinReport):
+    pin_id: UUID
+    workspace_id: str
+    record_id: UUID
+    created_at: datetime
 
 
 class Change(ProjectModel):
