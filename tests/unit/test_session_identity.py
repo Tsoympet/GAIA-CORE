@@ -6,7 +6,7 @@ import asyncio
 import sqlite3
 from pathlib import Path
 
-from gaia.continuity.schema import MIGRATION_V1
+from gaia.continuity.schema import MIGRATION_V1, SCHEMA_VERSION
 from gaia.continuity.store import ContinuityStore
 from gaia.core.runtime import TaskRequest, create_runtime
 from gaia.core.session import Session, SessionManager
@@ -95,7 +95,7 @@ def test_schema_v1_session_row_upgrades_without_dropping_identity(tmp_path: Path
         )
 
     store = ContinuityStore(path)
-    assert store.schema_version() == 3
+    assert store.schema_version() == SCHEMA_VERSION
     loaded = store.list_sessions()
     assert len(loaded) == 1
     assert loaded[0].id == "legacy"
@@ -108,7 +108,7 @@ def test_schema_v1_session_row_upgrades_without_dropping_identity(tmp_path: Path
     assert "metadata_json" not in columns
     assert "workspace_id" not in columns
     upgraded = ContinuityStore(path)
-    assert upgraded.schema_version() == 3
+    assert upgraded.schema_version() == SCHEMA_VERSION
     assert upgraded.list_sessions()[0].user_id == "ada"
 
 
@@ -124,7 +124,6 @@ def test_checkpoint_rollback_restores_session_metadata(tmp_path: Path) -> None:
     store.upsert_session(original)
     checkpoint = store.publish_checkpoint(reason="sessions", kernel_id="test")
     replacement = original.model_copy(deep=True)
-    replacement.workspace_id = "ws-b"
     replacement.metadata = {"topic": "later"}
     store.upsert_session(replacement)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -13,7 +14,13 @@ from pydantic import BaseModel, Field
 
 from gaia.continuity.codec import json_object
 from gaia.continuity.errors import ContinuityIntegrityError
-from gaia.continuity.records import ApprovalEvent, Checkpoint, RecoveryReport, TaskRun
+from gaia.continuity.records import (
+    ApprovalEvent,
+    Checkpoint,
+    ModelMigration,
+    RecoveryReport,
+    TaskRun,
+)
 from gaia.continuity.redaction import is_sensitive_key, redact_mapping, redact_value
 from gaia.continuity.snapshots import (
     EnvironmentComparison,
@@ -86,7 +93,11 @@ class ContinuityJournal:
         self.model_configuration = dict(model_configuration or {})
         self.tool_policy = dict(tool_policy or {})
         self.process_nonce = str(uuid4())
-        self._grants: dict[str, str] = {}
+        self.migration_guard: Callable[[], None] | None = None
+        self.runtime_environment: (
+            Callable[[], tuple[str, dict[str, Any], dict[str, Any]]] | None
+        ) = None
+        self._grants: dict[str, tuple[str, str]] = {}
         self._recent: deque[ContinuityEvent] = deque(maxlen=256)
         if recovery is not None:
             self._emit(
@@ -215,6 +226,46 @@ class ContinuityJournal:
         )
         return checkpoint
 
+    def migrate_model(
+        self,
+        from_checkpoint_id: str,
+        *,
+        kernel_id: str,
+    ) -> ModelMigration:
+        """Record an explicit checkpoint for the observed model; never grant or run."""
+        if self.recovery is not None and not self.recovery.integrity_ok:
+            raise ContinuityIntegrityError("cannot migrate after failed recovery verification")
+        process = self._observe_process(kernel_id)
+        self.assert_runtime_configuration(kernel_id)
+        if self.migration_guard is not None:
+            self.migration_guard()
+        try:
+            record, child = self.store.migrate_model(
+                from_checkpoint_id,
+                repository=observe_repository(self.repository_root),
+                process=process,
+            )
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ContinuityIntegrityError("invalid stored observation or journal state") from exc
+        if child is not None:
+            # Committed admission state is authoritative even if a downstream
+            # witness fails. A retry must not consume a later, fresh grant.
+            self._grants.clear()
+            self._emit(
+                "model_migrated",
+                {
+                    "from_checkpoint_id": record.from_checkpoint_id,
+                    "to_checkpoint_id": record.to_checkpoint_id,
+                    "automatic": False,
+                    "executes_task": False,
+                    "switches_model": False,
+                    "grants_approval": False,
+                },
+            )
+            if self.store.checkpoint_witness is not None:
+                self.store.checkpoint_witness(child)
+        return record
+
     def environment_report(self, checkpoint_id: str | None = None) -> dict[str, Any]:
         """Compare a stored environment observation with this process."""
         checkpoint = self._environment_checkpoint(checkpoint_id)
@@ -243,28 +294,60 @@ class ContinuityJournal:
             "switches_model": False,
         }
 
-    def assert_resume_current(self) -> None:
-        """Refuse resume when the worktree, model, or tool policy no longer matches.
-
-        A missing environment observation does not block resume. Resume never
-        checks out commits, restarts the publishing process, or switches models.
-        """
-        checkpoint = self._environment_checkpoint(None)
+    def assert_resume_current(self, goal_id: str | None = None) -> None:
+        """Check the task binding; an unrelated new snapshot cannot authorize rerun."""
+        if self.recovery is not None and not self.recovery.integrity_ok:
+            raise ContinuityIntegrityError("cannot resume after failed recovery verification")
+        try:
+            checkpoint = (
+                self.store.task_environment_checkpoint(goal_id)
+                if goal_id is not None
+                else self._environment_checkpoint(None)
+            )
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ContinuityIntegrityError("invalid historical task binding") from exc
         if checkpoint is None:
             return
         comparison = self._compare(checkpoint)
+        if goal_id is not None and not comparison.comparable:
+            raise ContinuityIntegrityError("task checkpoint has no recorded environment")
         if not comparison.blocks_resume():
             return
         reason = (
-            comparison.notes[0]
-            if comparison.notes
-            else "environment observation blocks resume"
+            comparison.notes[0] if comparison.notes else "environment observation blocks resume"
         )
         raise ContinuityIntegrityError(reason)
 
-    def rollback(self, checkpoint_id: str, *, kernel_id: str) -> Checkpoint:
+    def rollback(
+        self,
+        checkpoint_id: str,
+        *,
+        kernel_id: str,
+        expected_head_id: str | None = None,
+        live_budgets: dict[str, list[dict[str, Any]]] | None = None,
+        kernel_store_key: str = "",
+        kernel_before: str = "",
+    ) -> Checkpoint:
         """Restore live state from a verified checkpoint and emit a live event."""
-        checkpoint = self.store.rollback_to(checkpoint_id, kernel_id=kernel_id)
+        if self.recovery is not None and not self.recovery.integrity_ok:
+            raise ContinuityIntegrityError("cannot restore after failed recovery verification")
+        self.assert_runtime_configuration(kernel_id)
+        try:
+            checkpoint = self.store.rollback_to(
+                checkpoint_id,
+                kernel_id=kernel_id,
+                expected_head_id=expected_head_id,
+                repository=observe_repository(self.repository_root),
+                process=self._observe_process(kernel_id),
+                live_budgets=live_budgets,
+                kernel_store_key=kernel_store_key,
+                kernel_before=kernel_before,
+            )
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ContinuityIntegrityError("invalid checkpoint data; rollback refused") from exc
+        if live_budgets is not None and self.store.pending_projection() is None:
+            return checkpoint  # response replay; a later approval is unrelated
+        self._grants.clear()
         self._emit(
             "rolled_back",
             {
@@ -275,9 +358,36 @@ class ContinuityJournal:
         )
         return checkpoint
 
+    def assert_runtime_configuration(self, kernel_id: str) -> None:
+        """A cached journal observation must still describe the live model/policy."""
+        if self.runtime_environment is None:
+            return
+        model_id, configuration, policy = self.runtime_environment()
+        current = observe_process(
+            kernel_id=kernel_id,
+            process_nonce=self.process_nonce,
+            model_id=model_id,
+            model_configuration=configuration,
+            tool_policy=policy,
+        )
+        recorded = self._observe_process(kernel_id)
+        if (
+            current.model_id != recorded.model_id
+            or current.model_configuration_sha256 != recorded.model_configuration_sha256
+            or current.tool_policy_sha256 != recorded.tool_policy_sha256
+        ):
+            raise ContinuityIntegrityError(
+                "journal observation does not match the current runtime configuration"
+            )
+
     def approval_is_live(self, task_id: str, fingerprint: str) -> bool:
         """Return whether this process granted approval for the exact action."""
-        return self._grants.get(task_id) == fingerprint
+        grant = self._grants.get(task_id)
+        return (
+            grant is not None
+            and grant[0] == fingerprint
+            and not self.store.approval_expired(grant[1])
+        )
 
     def grant(self, goal: Goal, approver: str) -> ApprovalEvent:
         """Record a non-reusable approval and keep the grant in memory only."""
@@ -294,7 +404,7 @@ class ContinuityJournal:
             decision="approve",
             process_nonce=self.process_nonce,
         )
-        self._grants[task.task_id] = task.action_fingerprint
+        self._grants[task.task_id] = (task.action_fingerprint, event.approval_id)
         self._emit(
             "approval_recorded",
             {

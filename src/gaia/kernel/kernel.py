@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from gaia.continuity.task_state import TaskState, TaskTransitionError
 from gaia.core.event_bus import EventBus
+from gaia.kernel.checkpoint_restore import finish_projection
 from gaia.kernel.context_manager import ContextManager
 from gaia.kernel.events import KernelEventLog
 from gaia.kernel.goal_manager import Goal, GoalManager, GoalStatus
@@ -96,11 +97,18 @@ class CognitiveKernel:
         self.state = KernelState()
         self._budgets: dict[str, ResourceBudgetTracker] = {}
         self._resuming: set[str] = set()
-        if hydrate:
+        self._running: set[str] = set()
+        self.projection_incomplete = False
+        if hydrate and not finish_projection(self):
             self._hydrate_from_store()
             if self.continuity is not None:
                 self.continuity.hydrate(self.goals, self.contexts)
                 self.mirror_live_state()
+
+    @property
+    def execution_in_progress(self) -> bool:
+        """Includes admission and finalization, not only orchestrator execution."""
+        return bool(self._running or self._resuming or self.state.active_goal_id is not None)
 
     def _hydrate_from_store(self) -> None:
         """Load durable goals, contexts, and budgets into the live kernel."""
@@ -150,6 +158,8 @@ class CognitiveKernel:
         from_waiting: bool = False,
     ) -> KernelRunResult:
         """Admit, execute, verify, and finalize one goal-driven run."""
+        if self.projection_incomplete:
+            raise RuntimeError("restore projection incomplete; retry the restore before execution")
         if resumed or from_waiting:
             if goal_id is None:
                 raise ValueError("resume requires a goal id")
@@ -170,7 +180,11 @@ class CognitiveKernel:
         )
         self._persist_goal(goal)
         self._track(goal.id, TaskState.CREATED, "goal created")
-        return await self._execute(goal, ResourceBudgetTracker(budget or self.default_budget))
+        self._running.add(goal.id)
+        try:
+            return await self._execute(goal, ResourceBudgetTracker(budget or self.default_budget))
+        finally:
+            self._running.remove(goal.id)
 
     async def _execute(
         self,
@@ -183,6 +197,10 @@ class CognitiveKernel:
         objective, session_id = goal.objective, goal.session_id
         self._budgets[goal.id] = tracker
         self._persist_budget(goal.id, tracker)
+        if not resumed and not from_waiting:
+            # Bind this task before yielding or running code. Crash recovery and
+            # unrelated goals must not substitute a newer model observation.
+            self._checkpoint("task_bound")
         await self.events.emit(
             "goal.created" if not resumed else "goal.resume_requested",
             goal_id=goal.id,
@@ -506,14 +524,19 @@ class CognitiveKernel:
         metadata: dict[str, Any] | None = None,
     ) -> KernelRunResult:
         """Check live authority and remaining budget before mutating or rerunning a goal."""
+        if self.projection_incomplete:
+            raise RuntimeError("restore projection incomplete; retry the restore before execution")
         goal = self.goals.require(goal_id)
         interrupted = goal.status is GoalStatus.INTERRUPTED
         if not interrupted and goal.status is not GoalStatus.WAITING_FOR_USER:
             raise RuntimeError(f"goal {goal_id} cannot resume from status {goal.status.value}")
         if goal_id in self._resuming:
             raise RuntimeError(f"goal {goal_id} is already resuming")
+        tracker = self._budgets.get(goal_id)
+        if tracker is None:
+            raise RuntimeError("resume requires a recorded resource budget")
         if self.continuity is not None:
-            self.continuity.assert_resume_current()
+            self.continuity.assert_resume_current(goal_id)
         capabilities = self.orchestrator.planner.resolved_capabilities(
             goal.objective, goal.capabilities
         )
@@ -525,9 +548,6 @@ class CognitiveKernel:
             raise RuntimeError(
                 "task has no live in-process approval; stored approval events are not reusable"
             )
-        tracker = self._budgets.get(goal_id)
-        if tracker is None:
-            raise RuntimeError("resume requires a recorded resource budget")
         context = self.contexts.get(goal_id)
         keys = {"objective", "policy"}
         if context is not None:
@@ -539,6 +559,8 @@ class CognitiveKernel:
             nodes=len(capabilities),
             context_items=len(keys) if context is None else min(len(keys), context.max_items),
         )
+        if self.continuity is not None:
+            self.continuity.assert_runtime_configuration(self.state.kernel_id)
 
         self._resuming.add(goal_id)
         try:

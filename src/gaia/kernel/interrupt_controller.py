@@ -100,6 +100,11 @@ class InterruptController:
         """Clear a global interrupt latch."""
         self._global = None
 
+    def discard_absent(self, retained: set[str]) -> None:
+        """Acknowledge obsolete per-goal interrupts, never the operator's global latch."""
+        for goal_id in self._by_goal.keys() - retained:
+            self.acknowledge(goal_id)
+
     def history(self) -> list[InterruptRequest]:
         """Return interrupt history in request order."""
         return list(self._history)

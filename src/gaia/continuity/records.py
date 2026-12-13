@@ -122,6 +122,25 @@ class ProcessSnapshot(BaseModel):
     captured_at: datetime
 
 
+class ModelMigration(BaseModel):
+    """Schema v4 audit record, never a permission or a request to execute.
+
+    Historical records can be automatic; new publications are explicit.
+    """
+
+    migration_id: str
+    from_checkpoint_id: str
+    to_checkpoint_id: str
+    from_model_id: str
+    to_model_id: str
+    from_model_configuration_sha256: str
+    to_model_configuration_sha256: str
+    reason: str
+    automatic: bool
+    executes_task: bool
+    created_at: datetime
+
+
 class QuarantineRecord(BaseModel):
     """Dead-letter record for drafts, tampered snapshots, or deletions."""
 

@@ -6,12 +6,14 @@ from dataclasses import asdict
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import Field
 
 from gaia.memory import MemoryDeletionRequest, MemoryScope
-from gaia.memory.symbolic import SymbolicFact
+from gaia.memory.symbolic import EvidenceConflict, FactEvidence, FactProvenance, SymbolicFact
 from gaia.server.deps import GaiaServices, get_services
 from gaia.server.schemas import (
     CommandResponse,
+    GaiaSchema,
     MemoryConsentRequest,
     MemoryDeletionRequestCreate,
     MemoryDeletionRequestResponse,
@@ -31,6 +33,14 @@ ScopeQuery = Annotated[
     str | None,
     Query(description="Optional memory scope: project, user, session, or timeline"),
 ]
+
+
+class FactCitationRequest(GaiaSchema):
+    owner_id: str = Field(min_length=1)
+    evidence_id: str = Field(min_length=1)
+    source_ref: str = Field(min_length=1)
+    excerpt: str = Field(min_length=1)
+    contradicts_fact_id: str | None = Field(default=None, min_length=1)
 
 
 @router.get("/status", response_model=MemoryStatusResponse)
@@ -83,9 +93,11 @@ async def recall_memory(
 
 
 @router.get("/facts", response_model=list[SymbolicFactResponse])
-async def list_facts(services: ServicesDep) -> list[SymbolicFactResponse]:
-    """List symbolic facts. Confidence is not a calibrated probability."""
-    return [_fact_response(fact) for fact in services.memory.list_facts()]
+async def list_facts(
+    services: ServicesDep, owner_id: str | None = None
+) -> list[SymbolicFactResponse]:
+    """List facts, optionally by owner. Confidence is not a calibrated probability."""
+    return [_fact_response(fact) for fact in services.memory.list_facts(owner_id)]
 
 
 @router.post("/facts", response_model=SymbolicFactResponse)
@@ -105,6 +117,39 @@ async def add_fact(
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     return _fact_response(fact)
+
+
+@router.post("/facts/{fact_id}/evidence")
+async def cite_fact(
+    fact_id: str, request: FactCitationRequest, services: ServicesDep
+) -> FactEvidence:
+    """Add an immutable caller-supplied citation. Retry with the same key and payload."""
+    try:
+        return services.memory.cite_fact(
+            request.owner_id,
+            fact_id,
+            request.evidence_id,
+            request.source_ref,
+            request.excerpt,
+            request.contradicts_fact_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="fact not found") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except EvidenceConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/facts/{fact_id}/provenance")
+async def fact_provenance(fact_id: str, owner_id: str, services: ServicesDep) -> FactProvenance:
+    """Review citations supporting or explicitly challenging a fact; neither verifies it."""
+    try:
+        return services.memory.fact_provenance(owner_id, fact_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="fact not found") from exc
 
 
 @router.get("/review", response_model=list[MemoryRecordResponse])

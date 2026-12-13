@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from gaia.continuity.errors import ContinuityIntegrityError
 from gaia.continuity.journal import ContinuityJournal
@@ -70,6 +70,7 @@ class RollbackRequest(BaseModel):
     """Restore live continuity state from a published checkpoint."""
 
     checkpoint_id: str
+    expected_head_id: str | None = None
 
 
 class BranchRequest(BaseModel):
@@ -530,6 +531,53 @@ async def stream_continuity_events(
     )
 
 
+class ModelMigrationRequest(BaseModel):
+    """Pin the source. Only this process can supply the target observation."""
+
+    model_config = ConfigDict(extra="forbid")
+    from_checkpoint_id: str = Field(min_length=1)
+
+
+@router.get("/continuity/model-migrations")
+async def list_model_migrations(request: Request) -> dict[str, object]:
+    """List historical audit records; these do not authorize execution."""
+    runtime = _runtime(request)
+    _require_permission(runtime, Permission.KERNEL_READ)
+    records = _journal(request).store.list_model_migrations()
+    return {
+        "migrations": [r.model_dump(mode="json") for r in records],
+        "count": len(records),
+        "executes_task": False,
+        "cryptographic_immutability": False,
+    }
+
+
+@router.post("/continuity/model-migrations")
+async def migrate_model(body: ModelMigrationRequest, request: Request) -> dict[str, object]:
+    """Publish a verified observation, without changing models or running a task."""
+    runtime = _runtime(request)
+    _require_permission(runtime, Permission.KERNEL_ADMIN, body.from_checkpoint_id)
+    journal = _journal(request)
+    kernel = runtime.kernel
+    if kernel.execution_in_progress or kernel.projection_incomplete:
+        raise HTTPException(status_code=409, detail="cannot migrate while a run is active")
+    try:
+        record = journal.migrate_model(
+            body.from_checkpoint_id,
+            kernel_id=kernel.state.kernel_id,
+        )
+    except ContinuityIntegrityError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "migration": record.model_dump(mode="json"),
+        "switches_model": False,
+        "executes_task": False,
+        "grants_approval": False,
+        "modifies_worktree": False,
+        "cryptographic_immutability": False,
+    }
+
+
 @router.get("/continuity/snapshots")
 async def continuity_snapshots(
     request: Request,
@@ -596,17 +644,24 @@ async def verify_checkpoint(checkpoint_id: str, request: Request) -> dict[str, o
 async def rollback_checkpoint(body: RollbackRequest, request: Request) -> dict[str, object]:
     """Restore live state from a verified checkpoint."""
     runtime = _runtime(request)
-    journal = _journal(request)
+    _journal(request)
+    return _restore_checkpoint(runtime, body.checkpoint_id, body.expected_head_id)
+
+
+def _restore_checkpoint(
+    runtime: GaiaRuntime, checkpoint_id: str, expected_head_id: str | None
+) -> dict[str, object]:
     try:
-        checkpoint = journal.rollback(
-            body.checkpoint_id,
-            kernel_id=runtime.kernel.state.kernel_id,
-        )
+        checkpoint = runtime.rollback_checkpoint(checkpoint_id, expected_head_id=expected_head_id)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ContinuityIntegrityError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    journal.hydrate(runtime.kernel.goals, runtime.kernel.contexts, replace=True)
-    runtime.kernel.mirror_live_state(drop_missing=True)
-    return {"checkpoint": checkpoint.model_dump(mode="json")}
+    return {
+        "checkpoint": checkpoint.model_dump(mode="json"),
+        "modifies_worktree": False, "restores_approvals": False,
+        "cryptographic_immutability": False,
+    }
 
 
 @router.get("/continuity/tasks")
@@ -700,25 +755,21 @@ async def list_branches(request: Request) -> dict[str, object]:
 
 
 @router.post("/continuity/branches/{branch_id}/materialize")
-async def materialize_branch(branch_id: str, request: Request) -> dict[str, object]:
+async def materialize_branch(
+    branch_id: str, request: Request, expected_head_id: str | None = None
+) -> dict[str, object]:
     """Restore the branch parent checkpoint into the live journal."""
     runtime = _runtime(request)
     journal = _journal(request)
     branch = journal.store.get_branch(branch_id)
     if branch is None:
         raise HTTPException(status_code=404, detail=f"unknown branch: {branch_id}")
-    try:
-        checkpoint = journal.store.rollback_to(
-            branch.parent_checkpoint_id,
-            kernel_id=runtime.kernel.state.kernel_id,
-        )
-    except ContinuityIntegrityError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    journal.hydrate(runtime.kernel.goals, runtime.kernel.contexts, replace=True)
-    runtime.kernel.mirror_live_state(drop_missing=True)
+    source = journal.store.get_checkpoint(branch.parent_checkpoint_id)
+    if source is None or branch.memory_snapshot_hash != source.payload_sha256:
+        raise HTTPException(status_code=409, detail="branch no longer matches its checkpoint")
     return {
         "branch": branch.model_dump(mode="json"),
-        "checkpoint": checkpoint.model_dump(mode="json"),
+        **_restore_checkpoint(runtime, branch.parent_checkpoint_id, expected_head_id),
     }
 
 
