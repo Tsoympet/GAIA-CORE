@@ -1,5 +1,11 @@
 # GAIA Voice System
 
-GAIA's voice system supports a unique synthetic voice identity, text-to-speech, speech-to-text, local-first providers, optional cloud providers, emotion/tone/speed/pitch controls, wake word architecture, microphone input, audio output, voice conversation mode, voice memory, safety filters, generation logs, and user approval before exporting voice models.
+GAIA has a synthetic profile, safety checks, a typed fallback and optional
+English speech synthesis through the installed FFmpeg Flite filter. Check
+`gaia local status` or `/voice/status` before requesting speech. A synthetic
+profile ID is not a unique trained voice; the diagnostic tone is not speech.
 
-The first implementation provides typed profiles, safety checks, TTS/STT abstractions, placeholders for Piper, Coqui, XTTS, Bark/OpenVoice-style engines, Whisper-compatible STT, and API routes. It forbids unapproved real-person cloning or impersonation and falls back to text when audio modules are unavailable.
+Piper, Coqui, Whisper-compatible recognition, wake word, microphone and
+full-duplex session modules are interfaces, not working capture/recognition
+providers. Neither cloud speech nor biometric or profile export is enabled.
+See [local workflows](local-multimodal.md) for CLI/API examples and limits.

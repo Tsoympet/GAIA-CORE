@@ -33,6 +33,7 @@ class ChatResponse(GaiaSchema):
     provider: str = "local"
     local_fallback: bool = False
     deterministic: bool = False
+    fallback_reason: str | None = None
 
 
 class CommandResponse(GaiaSchema):

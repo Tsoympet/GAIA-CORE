@@ -1,7 +1,7 @@
 """Pydantic schemas for GAIA voice routes."""
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class VoiceSynthesisRequest(BaseModel):
@@ -19,6 +19,7 @@ class VoiceSynthesisResponse(BaseModel):
     impersonation: bool = False
 
 class VoiceTranscribeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     text: str | None = None
 
 
@@ -34,6 +35,7 @@ class VoiceStatusResponse(BaseModel):
     profile_id: str
     synthetic_identity: bool
     local_tts_supported: bool
+    speech_provider: str | None
     cloud_tts_supported: bool
     stt_supported: bool
     text_fallback: bool

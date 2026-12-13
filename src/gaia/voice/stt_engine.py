@@ -15,10 +15,10 @@ class STTResult(BaseModel):
     text: str
     provider: str
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
-    status: str = "placeholder"
+    status: str = "unavailable"
 
 class STTEngine:
     """Provider-neutral STT facade with text-only fallback behavior."""
     async def transcribe(self, request: STTRequest) -> STTResult:
-        text = "" if request.audio_path else "No audio provided; text-only fallback is active."
-        return STTResult(text=text, provider=request.provider)
+        # A missing transcriber has no transcript, including for a supplied path.
+        return STTResult(text="", provider="none")

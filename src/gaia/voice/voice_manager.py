@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from gaia.voice import flite
 from gaia.voice.stt_engine import STTEngine, STTRequest, STTResult
 from gaia.voice.tts_engine import TTSEngine, TTSRequest, TTSResult
 from gaia.voice.voice_identity_generator import VoiceIdentityGenerator
@@ -14,9 +15,10 @@ class VoiceStatus(BaseModel):
     enabled: bool = True
     profile_id: str
     synthetic_identity: bool = True
-    local_tts_supported: bool = True
+    local_tts_supported: bool
+    speech_provider: str | None
     cloud_tts_supported: bool = False
-    stt_supported: bool = True
+    stt_supported: bool = False
     text_fallback: bool = True
     safety_filters: list[str] = Field(default_factory=lambda: ["impersonation", "export_approval"])
 
@@ -29,9 +31,12 @@ class VoiceManager:
         self.stt_engine = STTEngine()
 
     def status(self) -> VoiceStatus:
+        speech = flite.available()
         return VoiceStatus(
             profile_id=self.profile.profile_id,
             synthetic_identity=self.profile.synthetic,
+            local_tts_supported=speech,
+            speech_provider=flite.PROVIDER if speech else None,
         )
 
     async def synthesize(self, text: str, provider: str = "local-placeholder") -> TTSResult:
