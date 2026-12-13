@@ -15,7 +15,9 @@ A feature is not considered implemented merely because a route, class name, conf
 - `EXPERIMENTAL`: sandbox-only implementation; production actions are prohibited.
 - `IMPLEMENTED`: complete, tested, governed, and documented.
 
-## Current baseline
+## Cumulative candidate, not main
+
+The [implementation register](CAPABILITY_IMPLEMENTATION_REGISTER.md#platform-capabilities) distinguishes the tested candidate from main at `31c960e`. The column below records working slices, not completion of their roadmap phases or a packaged release.
 
 | Capability | Status | Current evidence | Required completion work |
 |---|---|---|---|
@@ -24,35 +26,37 @@ A feature is not considered implemented merely because a route, class name, conf
 | Agent execution | RECOVERED | One agent invocation per node | Sandboxed tool runtime, budgets, cancellation, retries, trace persistence |
 | Result aggregation and reflection | RECOVERED | Structured response and internal reflection | Independent verification agents, evidence scoring, contradiction handling |
 | Runtime event memory | PARTIAL | Append-only in-memory records | Durable persistence, project/session binding, encryption, migrations |
-| Scoped memory | PARTIAL | `gaia serve` persists scoped records and vectors in `.gaia/phase4.sqlite3`, and symbolic facts, consent, and deletion requests in `.gaia/facts.sqlite3`; owner-scoped recall, export, and reviewed deletion | Provenance, contradiction states, backup/restore, calibrated confidence |
-| Workspace persistence | PARTIAL | SQLite workspace metadata | Full workspace graph, files, repositories, decisions, timelines and permissions |
-| Model fabric | SCAFFOLDED | Registry, Ollama/local placeholders, guarded cloud fallback | Real inference clients, model health, capability benchmarks, resource routing |
+| Scoped memory | PARTIAL | Durable scoped recall and facts; owner-matched citation/dispute receipts survive restart. Revoked consent denies writes and retries, not inspection. | Source authentication, derived-data deletion and calibrated confidence |
+| Workspace persistence | PARTIAL | Legacy workspace descriptors preserved alongside versioned project records and links | Workspace access control and cross-project lifecycle management |
+| Model fabric | PARTIAL | Local readiness probe and tested deterministic fallback; no real neural generation verified | Installed-model evaluation and resource routing |
 | Security and permissions | PARTIAL | Permission manager, guards, kill switch and policy scaffolding | Unified policy engine, signed approvals, sandbox profiles, audit persistence |
-| Voice | SCAFFOLDED | Typed profiles, STT/TTS adapters, routes and desktop placeholders | Real local STT/TTS, streaming audio, duplex sessions, interruption and consent |
+| Voice | PARTIAL | Opt-in stock FFmpeg-Flite PCM synthesis and text fallback | Local STT, microphone/speaker, streaming, duplex, consent and distinctive voice |
 | Self-model and metacognition | SCAFFOLDED | Confidence and critique primitives | Capability calibration, limitation tracking, contradiction and failure models |
-| Dream Laboratory | SCAFFOLDED | Idle/dreaming modules and no-action guard | Isolated replay, simulation store, consolidation policy, hypothesis validation |
-| Self-evolution | SCAFFOLDED | Agent/capability labels and policy description | GAIA Forge, immutable skill registry, evaluation and approval pipeline |
+| Dream Laboratory | EXPERIMENTAL | Fixed synthetic forecast with per-pass budget, replay-gated review and simulator-only baseline rollback | General scheduling and external validation; no production promotion |
+| Self-evolution | SCAFFOLDED | Signed registry accepts an existing allowlisted transform; the simulator cannot change production state | GAIA Forge, candidate generation, evaluation and approval pipeline |
 | Cognitive Kernel | IMPLEMENTED | Unified `gaia.kernel` control plane with persistence, SSE, resume, backup/restore, permissions, desktop surface | Optional WebSocket transport and richer graph UX in later desktop phases |
-| Cognitive Continuity | PARTIAL | Opt-in journal over KernelStore: checkpoints, recovery, non-reusable approvals, redaction, session workspace and redacted metadata, desktop journal page, process-local event stream, and read-only repository/process snapshots. Resume refuses worktree, model, or tool-policy drift and does not switch models | Automatic model migration, cryptographic immutability |
-| Memory Organism | PARTIAL | Opt-in SQLite promotion pipeline, timeline records ordered by event time, non-factual identity approval, citation-based preference supersession, hybrid BM25 + character n-gram retrieval with a hashed derived index, and a desktop status/search/promotion page | Neural embeddings and calibrated confidence |
+| Cognitive Continuity | PARTIAL | Explicit model-change receipts and verified local rollback/materialization; current authority and budget gates still apply on resume | Signed checkpoints; no external-effect, process or worktree rollback |
+| Memory Organism | PARTIAL | Reviewed promotion, hybrid retrieval and transactional deletion of live dependent memories and postings | Neural embeddings, calibrated confidence; deletion does not erase raw evidence, exports or backups |
 | Evidence and Provenance Ledger | PARTIAL | Insert-only headers, body purge, checkpoint digest citations, optional field encryption | Signatures and cryptographic immutability |
-| Living Project Intelligence | MISSING | Workspace metadata only | Project graph for requirements, decisions, files, repositories, risks and versions |
+| Living Project Intelligence | PARTIAL | Versioned requirements/decisions/evidence, typed edges and research report pins | Files, repositories, tests, risks and project-wide versions |
 | Skill Registry | PARTIAL | [Bounded local v1](docs/architecture/local-skills.md): Ed25519 signatures, immutable versions, operator grants and restart-safe revocation | Dependencies, evaluation history, promotion, governed rollback and desktop management |
 | GAIA Forge | MISSING | No operational skill creation pipeline | Workflow discovery, candidate generation, sandbox evaluation and promotion review |
-| Research Laboratory | MISSING | No campaign manager | Baselines, hypotheses, branches, budgets, experiment ledger and paper-to-code review |
+| Research Laboratory | PARTIAL | Frozen source manifests, reproducible cited field comparisons and reviewed revisions | Arbitrary paper ingestion, statistical validation, branches and compute budgets |
 | Tool runtime | PARTIAL | Signed citation-count adapter, byte bounds, permission and kill-switch enforcement, idempotent invocation receipts | General sandboxed tools, dry-run, cancellation, resource quotas and rollback of side effects |
 | Computer use | MISSING | No production desktop/browser controller | Screen state, accessibility APIs, action confirmation, recovery and injection defense |
 | Retrieval and deep research | SCAFFOLDED | Research agent placeholder | Source connectors, provenance, citation graph, freshness and contradiction checks |
 | Multimodal vision | SCAFFOLDED | Agent and routing labels | Real local vision model, evidence storage, image/video pipelines and evaluation |
-| Document intelligence | SCAFFOLDED | Document agent label/routes | PDF, office, spreadsheet parsers, structured extraction, citations and validation |
+| Document intelligence | PARTIAL | Local TXT/MD and DOCX main-body text, bounded extraction, locators and digest receipts | PDF, OCR, spreadsheets, structured editing and indexing |
 | Coding and repository intelligence | SCAFFOLDED | Deterministic capability agent | Real repository tools, isolated execution, test/CI analysis and patch workflow |
 | CAD/CAE engineering integration | SCAFFOLDED | CAD/engineering labels | File adapters, geometry metadata, solver interfaces, simulation provenance |
-| Robotics and physical AI | MISSING | Architecture discussion only | Simulation adapters, safety interlocks, deterministic controller and operator presence |
-| Desktop mission-control application | SCAFFOLDED | React/Tauri shell with live kernel, continuity, and organism pages | Project/Phase 4 memory/task views, permissions and rollback UI |
-| Packaging and updates | PARTIAL | Ubuntu 24.04 amd64 `.deb` for the native desktop client; Docker/deployment scaffolding | Backend and Windows installers, broader distro validation, signed releases, migrations, backups and safe updater |
+| Robotics and physical AI | MISSING | Passive-room simulation only; no physical interfaces | Robotics adapters, safety interlocks, deterministic controller and operator presence |
+| Desktop mission-control application | PARTIAL | Projects inspector pins an accepted report by scoped ID, revision and digest; old graph and pin survive restart | Phase 4 memory, skill management, permissions and rollback UI |
+| Packaging and updates | PARTIAL | Earlier Ubuntu amd64 client `.deb` only; no cumulative installer verified here | Candidate packaging, backend/Windows installers, signed releases and safe updater |
 | Observability | PARTIAL | Response artifacts and basic logs | Persistent traces, metrics, resource use, security events and operator diagnostics |
 
-## Mandatory implementation sequence
+## Original recovery roadmap
+
+The targets below are historical planning notes, not a second status register. For current phase numbering and remaining work, use the [implementation register](CAPABILITY_IMPLEMENTATION_REGISTER.md#implementation-order-after-recovery-r0).
 
 ### R0 — Repository recovery
 
@@ -85,16 +89,11 @@ Implement:
 - model-switch continuity;
 - rollback to the last verified checkpoint.
 
-Read-only repository and process snapshots are recorded on schema v3. Resume
-refuses worktree, model, or tool-policy drift. It also checks named permissions
-and remaining budget before changing execution state, including after a
-restart. Neither a saved approval nor a larger request restores authority or
-spent resources. Automatic migration onto a
-different model remains open.
+Candidate schema v5 records explicit model migrations and guarded local restore receipts. Resume is separate: drift, missing current authority or insufficient remaining budget prevents execution, including after restart. A receipt neither switches a model nor restores an approval.
 
 ### R3 — Memory Organism and Provenance Ledger
 
-Partial delivery is in `gaia.evidence` and `gaia.organism`, including digest citations of published continuity checkpoints, optional AES-GCM field encryption, timeline records ordered by `event_at`, identity approval that does not become factual knowledge, preference approval that supersedes only a cited preference, and local hybrid retrieval. Remaining work is neural embeddings and calibrated confidence. The hash chain is tamper-evident, not cryptographic immutability.
+The organism supports local hybrid retrieval, reviewed promotion and digest citations of checkpoints. The separate symbolic fact store retains caller-supplied citations and explicit disputes, not verified evidence or calibrated confidence. Owner IDs select data; they do not authenticate users.
 
 ### R4 — Living Project Intelligence
 
@@ -148,7 +147,3 @@ Every implemented feature must include:
 - Depending on one model provider for GAIA identity or continuity.
 - Storing sensitive project data in external services by default.
 - Automatically promoting self-generated skills or code.
-
-## Immediate work after R0
-
-The first implementation PR after the recovery baseline will be **R1 Cognitive Kernel Foundation**. It will introduce the kernel state model, goal manager, context manager, resource budgets, verification coordination, interruption controls, API surfaces and tests while preserving the existing recovered orchestrator as a compatibility execution engine.
