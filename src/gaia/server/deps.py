@@ -13,12 +13,9 @@ from gaia.metacognition.reflection_loop import ReflectionLoop, ReflectionReport
 from gaia.models import (
     CloudFallbackClient,
     CloudModelConfig,
-    ModelDescriptor,
-    ModelProvider,
     ModelRegistry,
     ModelRouter,
 )
-from gaia.models.local_client import DETERMINISTIC_MODEL_ID
 from gaia.security import (
     AutonomyKillSwitch,
     Permission,
@@ -59,24 +56,7 @@ class GaiaServices:
         ):
             self.permissions.grant(Permission.FILE_READ, "*", "bootstrap local read")
 
-        if "llama3.1" not in self.registry.models:
-            self.registry.register(
-                ModelDescriptor(
-                    "llama3.1",
-                    ModelProvider.OLLAMA,
-                    {"chat", "reasoning"},
-                    local_first=True,
-                )
-            )
-        if DETERMINISTIC_MODEL_ID not in self.registry.models:
-            self.registry.register(
-                ModelDescriptor(
-                    DETERMINISTIC_MODEL_ID,
-                    ModelProvider.LOCAL,
-                    {"chat", "reasoning", "planning"},
-                    local_first=True,
-                )
-            )
+        self.registry.add_defaults()
 
     @property
     def kill_switch(self) -> AutonomyKillSwitch:

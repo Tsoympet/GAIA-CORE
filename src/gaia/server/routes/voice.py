@@ -10,19 +10,22 @@ from gaia.server.schemas.voice_schema import (
     VoiceTranscribeRequest,
     VoiceTranscribeResponse,
 )
+from gaia.voice.flite import SpeechUnavailable
 from gaia.voice.voice_manager import VoiceManager
 
 router = APIRouter(prefix="/voice", tags=["voice"])
 _voice_manager = VoiceManager()
 
 @router.get("/status", response_model=VoiceStatusResponse)
-async def voice_status() -> VoiceStatusResponse:
+def voice_status() -> VoiceStatusResponse:
     return VoiceStatusResponse(**_voice_manager.status().model_dump())
 
 @router.post("/synthesize", response_model=VoiceSynthesisResponse)
 async def synthesize_voice(request: VoiceSynthesisRequest) -> VoiceSynthesisResponse:
     try:
         result = await _voice_manager.synthesize(request.text, provider=request.provider)
+    except SpeechUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return VoiceSynthesisResponse(

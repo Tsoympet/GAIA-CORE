@@ -22,6 +22,7 @@ class ModelGeneration:
     provider: str
     local_fallback: bool
     deterministic: bool
+    fallback_reason: str | None = None
 
 
 @dataclass(slots=True)
@@ -68,13 +69,23 @@ class ModelRouter:
         if not prompt.strip():
             raise ValueError("prompt must not be empty")
         ollama_health = await self._ollama_health()
+        catalog = self._catalog(ollama_health)
         if model_id:
-            try:
-                candidates = [self.registry.get(model_id)]
-            except KeyError as exc:
-                raise LookupError(f"unknown model: {model_id}") from exc
+            candidates = [
+                candidate
+                for candidate in catalog
+                if candidate.model_id == model_id
+                or (
+                    candidate.provider == ModelProvider.OLLAMA
+                    and _model_listed(candidate.model_id, model_id)
+                )
+            ]
+            if not candidates:
+                raise LookupError(f"unknown or ineligible local model: {model_id}")
         else:
-            candidates = self.registry.list(capability)
+            candidates = [
+                item for item in catalog if item.enabled and capability in item.capabilities
+            ]
         skipped: list[str] = []
         for descriptor in self._ordered(candidates, ollama_health):
             skip = self._skip_reason(descriptor, ollama_health)
@@ -85,7 +96,7 @@ class ModelRouter:
                 client = self._client_for(descriptor.provider)
                 text = await client.generate(prompt, descriptor.model_id)
             except Exception as exc:  # noqa: BLE001
-                skipped.append(f"{descriptor.model_id}: {exc}")
+                skipped.append(f"{descriptor.model_id}: generation failed ({type(exc).__name__})")
                 continue
             deterministic = descriptor.provider == ModelProvider.LOCAL
             ollama_unready = any(
@@ -99,6 +110,9 @@ class ModelRouter:
                 provider=descriptor.provider.value,
                 local_fallback=deterministic and (bool(skipped) or ollama_unready),
                 deterministic=deterministic,
+                fallback_reason=("; ".join(skipped) or "no eligible Ollama model is ready")
+                if deterministic and (skipped or ollama_unready)
+                else None,
             )
         local_id = DETERMINISTIC_MODEL_ID
         text = await self.local.generate(prompt, local_id)
@@ -108,21 +122,42 @@ class ModelRouter:
             provider=ModelProvider.LOCAL.value,
             local_fallback=True,
             deterministic=True,
+            fallback_reason="; ".join(skipped) or "no eligible model",
         )
+
+    def _catalog(self, health: dict[str, object]) -> list[ModelDescriptor]:
+        """Include discovered completion models without mutating registry policy."""
+        registered = list(self.registry.models.values())
+        tags = health.get("models")
+        if not isinstance(tags, list):
+            return registered
+        discovered = [
+            ModelDescriptor(tag, ModelProvider.OLLAMA, {"chat"})
+            for tag in tags
+            if isinstance(tag, str)
+            and not any(_model_listed(item.model_id, tag) for item in registered)
+        ]
+        return registered + discovered
 
     async def health(self) -> dict[str, object]:
         """Report which provider will actually answer."""
         ollama_health = await self._ollama_health()
         local_health = self._local_health()
         cloud_health = self.cloud.health()
-        ollama_ready = any(
-            model.provider == ModelProvider.OLLAMA and self._ollama_ready(model, ollama_health)
-            for model in self.registry.list()
-        )
+        ready = [
+            model.model_id
+            for model in self._ordered(self._catalog(ollama_health), ollama_health)
+            if model.enabled
+            and "chat" in model.capabilities
+            and model.provider == ModelProvider.OLLAMA
+            and self._ollama_ready(model, ollama_health)
+        ]
         return {
             "local_first": True,
-            "active_provider": "ollama" if ollama_ready else "local",
-            "working_model": DETERMINISTIC_MODEL_ID if not ollama_ready else "ollama",
+            "active_provider": "ollama" if ready else "local",
+            "working_model": ready[0] if ready else DETERMINISTIC_MODEL_ID,
+            "ready_chat_models": ready,
+            "deterministic_fallback": not ready,
             "providers": {
                 "local": local_health,
                 "ollama": ollama_health,
@@ -173,8 +208,6 @@ class ModelRouter:
         if ollama_health.get("available") is not True:
             return False
         models = ollama_health.get("models")
-        if models is None:
-            return True
         if not isinstance(models, list):
             return False
         return any(
@@ -190,8 +223,8 @@ class ModelRouter:
         if probe is None:
             report: dict[str, object] = {
                 "provider": "ollama",
-                "available": True,
-                "models": None,
+                "available": False,
+                "models": [],
                 "detail": "unprobed",
             }
         else:
@@ -200,12 +233,16 @@ class ModelRouter:
                 probed = await result
             else:
                 probed = result
-            report = probed if isinstance(probed, dict) else {
-                "provider": "ollama",
-                "available": False,
-                "models": [],
-                "detail": "invalid health report",
-            }
+            report = (
+                probed
+                if isinstance(probed, dict)
+                else {
+                    "provider": "ollama",
+                    "available": False,
+                    "models": [],
+                    "detail": "invalid health report",
+                }
+            )
         self._health_at = now
         self._health_report = report
         return report
@@ -240,5 +277,4 @@ class ModelRouter:
 
 
 def _model_listed(model_id: str, tag: str) -> bool:
-    base = tag.split(":", 1)[0]
-    return tag == model_id or base == model_id or tag.startswith(f"{model_id}:")
+    return model_id.removesuffix(":latest") == tag.removesuffix(":latest")

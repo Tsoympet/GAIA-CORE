@@ -36,4 +36,5 @@ async def chat(
         provider=reply.provider,
         local_fallback=reply.local_fallback,
         deterministic=reply.deterministic,
+        fallback_reason=reply.fallback_reason,
     )

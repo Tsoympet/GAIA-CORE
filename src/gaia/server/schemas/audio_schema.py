@@ -8,8 +8,8 @@ class AudioStatusResponse(BaseModel):
     text_fallback: bool = True
     synthetic_tone: bool = True
     capture: str = "unavailable"
-    playback: str = "synthetic-tone"
+    playback: str = "unavailable"
     detail: str = (
-        "No microphone daemon is attached. Typed text and a synthetic tone "
-        "are the local path. This tone is not a cloned voice."
+        "No audio devices are attached. A synthetic tone is not speech. "
+        "See /voice/status for optional speech-to-WAV support."
     )

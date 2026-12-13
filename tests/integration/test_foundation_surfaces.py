@@ -1,11 +1,22 @@
 import base64
 
+import pytest
 from fastapi.testclient import TestClient
 
 from gaia.models.local_client import DETERMINISTIC_MODEL_ID
+from gaia.models.ollama_client import OllamaClient
 from gaia.server import create_app
 
 
+@pytest.fixture
+def no_ollama(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def down(self: OllamaClient) -> dict[str, object]:
+        return {"available": False, "models": [], "detail": "test: no daemon"}
+
+    monkeypatch.setattr(OllamaClient, "health", down)
+
+
+@pytest.mark.usefixtures("no_ollama")
 def test_chat_answers_with_the_deterministic_local_client() -> None:
     client = TestClient(create_app())
 
@@ -56,6 +67,7 @@ def test_memory_recall_returns_written_record() -> None:
     assert "uncalibrated" in status["score_note"]
 
 
+@pytest.mark.usefixtures("no_ollama")
 def test_model_health_keeps_cloud_disabled() -> None:
     client = TestClient(create_app())
 
