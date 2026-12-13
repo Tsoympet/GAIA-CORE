@@ -43,8 +43,7 @@ class TaskPlanner:
         if not normalized:
             raise ValueError("objective must not be empty")
 
-        inferred = capabilities or self._infer_capabilities(normalized)
-        requested = self._deduplicate(inferred)
+        requested = self.resolved_capabilities(normalized, capabilities)
         steps = self._build_steps(normalized, requested)
         graph = self.graph_builder.build_from_steps(normalized, steps)
 
@@ -61,6 +60,12 @@ class TaskPlanner:
                 "Risky actions remain permission-gated by GAIA security policy.",
             ],
         )
+
+    def resolved_capabilities(
+        self, objective: str, capabilities: list[str] | None = None
+    ) -> list[str]:
+        """One normalized capability per planned node, without planning or executing."""
+        return self._deduplicate(capabilities or self._infer_capabilities(objective))
 
     def _build_steps(
         self,

@@ -6,6 +6,9 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
 
+# The local orchestrator records the task outcome and its reflection.
+RUN_MEMORY_WRITES = 2
+
 
 class BudgetExceededError(RuntimeError):
     """Raised when a kernel resource budget is exhausted."""
@@ -54,8 +57,24 @@ class ResourceBudgetTracker:
     """Track and enforce resource budgets for a single goal run."""
 
     def __init__(self, budget: ResourceBudget | None = None) -> None:
-        self.budget = budget or ResourceBudget()
-        self.snapshot = BudgetSnapshot(budget=self.budget)
+        # A caller or the runtime may later change its limits. That must not
+        # retroactively increase the allowance recorded for an existing goal.
+        self.snapshot = BudgetSnapshot(budget=budget.model_copy() if budget else ResourceBudget())
+
+    @classmethod
+    def restore(cls, snapshot: BudgetSnapshot) -> ResourceBudgetTracker:
+        """Continue a ledger, including its original timestamps and exhaustion marker."""
+        tracker = cls(snapshot.budget)
+        tracker.snapshot = snapshot
+        return tracker
+
+    @property
+    def budget(self) -> ResourceBudget:
+        return self.snapshot.budget
+
+    @budget.setter
+    def budget(self, value: ResourceBudget) -> None:
+        self.snapshot.budget = value.model_copy()
 
     def consume(
         self,

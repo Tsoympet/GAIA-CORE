@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
-from gaia.continuity.errors import ContinuityIntegrityError
 from gaia.continuity.task_state import TaskState, TaskTransitionError
 from gaia.core.event_bus import EventBus
 from gaia.kernel.context_manager import ContextManager
@@ -18,10 +17,13 @@ from gaia.kernel.goal_manager import Goal, GoalManager, GoalStatus
 from gaia.kernel.interrupt_controller import InterruptController, InterruptKind
 from gaia.kernel.policy_coordinator import PolicyCoordinator, PolicyGateDecision
 from gaia.kernel.resource_budget import (
+    RUN_MEMORY_WRITES,
     BudgetExceededError,
+    BudgetSnapshot,
     ResourceBudget,
     ResourceBudgetTracker,
 )
+from gaia.kernel.resume_gate import require_named_permissions, resume_tracker
 from gaia.kernel.state import KernelState, KernelStatus
 from gaia.kernel.store import KernelStore
 from gaia.kernel.verification_coordinator import (
@@ -93,6 +95,7 @@ class CognitiveKernel:
         self.events = KernelEventLog(self.store, event_bus=self.event_bus)
         self.state = KernelState()
         self._budgets: dict[str, ResourceBudgetTracker] = {}
+        self._resuming: set[str] = set()
         if hydrate:
             self._hydrate_from_store()
             if self.continuity is not None:
@@ -108,24 +111,10 @@ class CognitiveKernel:
             if snapshot is not None:
                 self.contexts.restore(snapshot)
             budget = self.store.get_budget(goal.id)
-            if budget is None:
-                continue
-            limits = budget.get("budget")
-            if not isinstance(limits, dict):
-                continue
-            resource = ResourceBudget.model_validate(limits)
-            tracker = ResourceBudgetTracker(resource)
-            tracker.snapshot.steps_used = _as_int(budget.get("steps_used"))
-            tracker.snapshot.model_calls_used = _as_int(budget.get("model_calls_used"))
-            tracker.snapshot.tool_calls_used = _as_int(budget.get("tool_calls_used"))
-            tracker.snapshot.wall_ms_used = _as_int(budget.get("wall_ms_used"))
-            tracker.snapshot.context_items_used = _as_int(budget.get("context_items_used"))
-            tracker.snapshot.memory_writes_used = _as_int(budget.get("memory_writes_used"))
-            exhausted = budget.get("exhausted_resource")
-            tracker.snapshot.exhausted_resource = (
-                str(exhausted) if isinstance(exhausted, str) else None
-            )
-            self._budgets[goal.id] = tracker
+            if budget is not None and isinstance(budget.get("budget"), dict):
+                self._budgets[goal.id] = ResourceBudgetTracker.restore(
+                    BudgetSnapshot.model_validate(budget)
+                )
 
     def status(self) -> KernelState:
         """Return a refreshed kernel status snapshot."""
@@ -161,46 +150,39 @@ class CognitiveKernel:
         from_waiting: bool = False,
     ) -> KernelRunResult:
         """Admit, execute, verify, and finalize one goal-driven run."""
-        if goal_id is not None and (resumed or from_waiting):
+        if resumed or from_waiting:
+            if goal_id is None:
+                raise ValueError("resume requires a goal id")
             goal = self.goals.require(goal_id)
-            if resumed:
-                if goal.status != GoalStatus.INTERRUPTED:
-                    raise RuntimeError(
-                        f"goal {goal_id} cannot resume from status {goal.status.value}"
-                    )
-                goal.metadata = {
-                    **goal.metadata,
-                    **dict(metadata or {}),
-                    "resumed": True,
-                }
-                self._track(
-                    goal.id,
-                    TaskState.CLASSIFIED,
-                    "resume reclassifies the interrupted task; approvals are not restored",
-                )
-            else:
-                if goal.status != GoalStatus.WAITING_FOR_USER:
-                    raise RuntimeError(
-                        f"goal {goal_id} cannot resume from status {goal.status.value}"
-                    )
-                goal.metadata = {**goal.metadata, **dict(metadata or {})}
-                self._track(
-                    goal.id,
-                    TaskState.APPROVED_IF_REQUIRED,
-                    "in-process approval accepted for the current action fingerprint",
-                )
-            self._persist_goal(goal)
-        else:
-            goal = self.goals.create(
-                objective,
-                session_id,
-                capabilities=list(capabilities),
-                metadata=metadata,
-                goal_id=goal_id,
-            )
-            self._persist_goal(goal)
-            self._track(goal.id, TaskState.CREATED, "goal created")
+            expected = GoalStatus.INTERRUPTED if resumed else GoalStatus.WAITING_FOR_USER
+            if goal.status != expected:
+                raise RuntimeError(f"goal {goal_id} cannot resume from status {goal.status.value}")
+            return await self.resume(goal_id, budget=budget, metadata=metadata)
 
+        if goal_id is not None and self.goals.get(goal_id) is not None:
+            raise RuntimeError(f"goal {goal_id} already exists")
+        goal = self.goals.create(
+            objective,
+            session_id,
+            capabilities=list(capabilities),
+            metadata=metadata,
+            goal_id=goal_id,
+        )
+        self._persist_goal(goal)
+        self._track(goal.id, TaskState.CREATED, "goal created")
+        return await self._execute(goal, ResourceBudgetTracker(budget or self.default_budget))
+
+    async def _execute(
+        self,
+        goal: Goal,
+        tracker: ResourceBudgetTracker,
+        *,
+        resumed: bool = False,
+        from_waiting: bool = False,
+    ) -> KernelRunResult:
+        objective, session_id = goal.objective, goal.session_id
+        self._budgets[goal.id] = tracker
+        self._persist_budget(goal.id, tracker)
         await self.events.emit(
             "goal.created" if not resumed else "goal.resume_requested",
             goal_id=goal.id,
@@ -209,18 +191,10 @@ class CognitiveKernel:
         )
 
         policy = self.policy.admit_goal(objective)
-        tracker = self._budgets.get(goal.id) or ResourceBudgetTracker(
-            budget or self.default_budget
+        context = self.contexts.bind(
+            goal.id, session_id, max_items=tracker.budget.max_context_items
         )
-        self._budgets[goal.id] = tracker
-        self._persist_budget(goal.id, tracker)
-
-        if self.contexts.get(goal.id) is None:
-            self.contexts.bind(
-                goal.id,
-                session_id,
-                max_items=tracker.budget.max_context_items,
-            )
+        context.max_items = min(context.max_items, tracker.budget.max_context_items)
         self.contexts.put(
             goal.id,
             "objective",
@@ -255,7 +229,7 @@ class CognitiveKernel:
                 payload={"reasons": policy.reasons},
             )
             self.state.touch(KernelStatus.IDLE, last_goal_id=goal.id)
-            self._checkpoint(goal.id, "policy_block")
+            self._checkpoint("policy_block")
             return self._result(
                 goal.id,
                 response,
@@ -282,7 +256,7 @@ class CognitiveKernel:
                 extra={"policy": policy.model_dump(mode="json")},
             )
             self.state.touch(KernelStatus.IDLE, last_goal_id=goal.id)
-            self._checkpoint(goal.id, "waiting_for_user")
+            self._checkpoint("waiting_for_user")
             return self._result(
                 goal.id,
                 response,
@@ -336,7 +310,7 @@ class CognitiveKernel:
                 model_calls=len(response.agents),
                 wall_ms=elapsed_ms,
                 context_items=working.size() if working is not None else 0,
-                memory_writes=2,
+                memory_writes=RUN_MEMORY_WRITES,
             )
             self._persist_budget(goal.id, tracker)
 
@@ -360,7 +334,7 @@ class CognitiveKernel:
                     payload={"reason": reason},
                 )
                 self.state.touch(KernelStatus.INTERRUPTED, last_goal_id=goal.id)
-                self._checkpoint(goal.id, "interrupted")
+                self._checkpoint("interrupted")
                 return self._result(
                     goal.id,
                     response,
@@ -437,7 +411,7 @@ class CognitiveKernel:
 
             self._persist_goal(self.goals.require(goal.id))
             self.state.touch(KernelStatus.IDLE, last_goal_id=goal.id)
-            self._checkpoint(goal.id, checkpoint_reason)
+            self._checkpoint(checkpoint_reason)
             return self._result(
                 goal.id,
                 response,
@@ -451,6 +425,7 @@ class CognitiveKernel:
             )
 
         except BudgetExceededError as exc:
+            self._persist_budget(goal.id, tracker)
             self.state.budget_violations += 1
             self.interrupts.request(goal.id, str(exc), kind=InterruptKind.BUDGET)
             stopped = self._terminal_response(
@@ -471,7 +446,7 @@ class CognitiveKernel:
                 payload={"error": str(exc)},
             )
             self.state.touch(KernelStatus.DEGRADED, last_goal_id=goal.id)
-            self._checkpoint(goal.id, "budget_exceeded")
+            self._checkpoint("budget_exceeded")
             return self._result(
                 goal.id,
                 response,
@@ -498,7 +473,7 @@ class CognitiveKernel:
                 payload={"reason": str(exc), "phase": "before_run"},
             )
             self.state.touch(KernelStatus.INTERRUPTED, last_goal_id=goal.id)
-            self._checkpoint(goal.id, "interrupted_before_run")
+            self._checkpoint("interrupted_before_run")
             return self._result(
                 goal.id,
                 response,
@@ -530,55 +505,66 @@ class CognitiveKernel:
         budget: ResourceBudget | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> KernelRunResult:
-        """Resume an interrupted goal, or a waiting goal with a live approval.
-
-        KernelStore resume re-runs an interrupted goal. When the continuity
-        journal is configured, a waiting goal runs only if this process holds
-        a live grant. Stored approval events are not reusable.
-        """
+        """Check live authority and remaining budget before mutating or rerunning a goal."""
         goal = self.goals.require(goal_id)
+        interrupted = goal.status is GoalStatus.INTERRUPTED
+        if not interrupted and goal.status is not GoalStatus.WAITING_FOR_USER:
+            raise RuntimeError(f"goal {goal_id} cannot resume from status {goal.status.value}")
+        if goal_id in self._resuming:
+            raise RuntimeError(f"goal {goal_id} is already resuming")
         if self.continuity is not None:
-            try:
-                self.continuity.assert_resume_current()
-            except ContinuityIntegrityError as exc:
-                raise RuntimeError(str(exc)) from exc
-        resume_meta = {
-            **dict(metadata or {}),
-            "resume_of": goal_id,
-            "previous_error": goal.error,
-        }
-        if goal.status == GoalStatus.INTERRUPTED:
-            self.interrupts.acknowledge(goal_id)
-            if self.interrupts.is_interrupted(goal_id):
-                self.interrupts.clear_global()
-                self.interrupts.acknowledge(goal_id)
-            return await self.run(
-                goal.objective,
-                goal.session_id,
-                goal.capabilities,
-                budget=budget,
-                metadata=resume_meta,
-                goal_id=goal.id,
-                resumed=True,
-            )
-        if goal.status == GoalStatus.WAITING_FOR_USER:
-            if not self._approval_live(goal):
-                raise RuntimeError(
-                    "waiting task has no live in-process approval; "
-                    "stored approval events are not reusable"
-                )
-            return await self.run(
-                goal.objective,
-                goal.session_id,
-                goal.capabilities,
-                budget=budget,
-                metadata=resume_meta,
-                goal_id=goal.id,
-                from_waiting=True,
-            )
-        raise RuntimeError(
-            f"goal {goal_id} cannot resume from status {goal.status.value}"
+            self.continuity.assert_resume_current()
+        capabilities = self.orchestrator.planner.resolved_capabilities(
+            goal.objective, goal.capabilities
         )
+        require_named_permissions(capabilities, self.policy)
+        policy = self.policy.admit_goal(goal.objective)
+        if not policy.allowed:
+            raise RuntimeError(f"resume denied by current policy: {'; '.join(policy.reasons)}")
+        if (not interrupted or policy.requires_human_approval) and not self._approval_live(goal):
+            raise RuntimeError(
+                "task has no live in-process approval; stored approval events are not reusable"
+            )
+        tracker = self._budgets.get(goal_id)
+        if tracker is None:
+            raise RuntimeError("resume requires a recorded resource budget")
+        context = self.contexts.get(goal_id)
+        keys = {"objective", "policy"}
+        if context is not None:
+            keys.update(item.key for item in context.items)
+        admitted = resume_tracker(
+            tracker.snapshot,
+            self.default_budget,
+            budget,
+            nodes=len(capabilities),
+            context_items=len(keys) if context is None else min(len(keys), context.max_items),
+        )
+
+        self._resuming.add(goal_id)
+        try:
+            goal.metadata.update(metadata or {})
+            goal.metadata.update(resume_of=goal_id, previous_error=goal.error)
+            if interrupted:
+                goal.metadata["resumed"] = True
+                self.interrupts.acknowledge(goal_id)
+                self.interrupts.clear_global()
+                self._track(
+                    goal_id,
+                    TaskState.CLASSIFIED,
+                    "resume reclassifies the interrupted task; approvals are not restored",
+                )
+            else:
+                self._track(
+                    goal_id,
+                    TaskState.APPROVED_IF_REQUIRED,
+                    "in-process approval accepted for the current action fingerprint",
+                )
+            self._persist_goal(goal)
+            return await self._execute(
+                goal, admitted, resumed=interrupted, from_waiting=not interrupted
+            )
+        finally:
+            self._resuming.remove(goal_id)
 
     def grant_approval(self, goal_id: str, approver: str) -> Goal:
         """Grant a process-local approval for a waiting goal."""
@@ -597,7 +583,7 @@ class CognitiveKernel:
         blocked = self.goals.block(goal_id, reason)
         self._persist_goal(blocked)
         self._track(goal_id, TaskState.BLOCKED, reason)
-        self._checkpoint(goal_id, "approval_denied")
+        self._checkpoint("approval_denied")
         return blocked
 
     def cancel_goal(self, goal_id: str, reason: str = "operator cancel") -> Goal:
@@ -614,12 +600,12 @@ class CognitiveKernel:
             cancelled = self.goals.cancel(goal_id, reason)
             self._persist_goal(cancelled)
             self._track(goal_id, TaskState.CANCELLED, reason)
-            self._checkpoint(goal_id, "cancelled")
+            self._checkpoint("cancelled")
             return cancelled
         cancelled = self.goals.cancel(goal_id, reason)
         self._persist_goal(cancelled)
         self._track(goal_id, TaskState.CANCELLED, reason)
-        self._checkpoint(goal_id, "cancelled")
+        self._checkpoint("cancelled")
         return cancelled
 
     def get_budget(self, goal_id: str) -> dict[str, Any] | None:
@@ -679,6 +665,14 @@ class CognitiveKernel:
                     self._budgets.pop(stored.id, None)
         for goal in self.goals.list_goals():
             self._persist_goal(goal)
+            if goal.id not in self._budgets and self.continuity is not None:
+                # The live KernelStore can be in memory while the journal is durable.
+                task = self.continuity.store.get_task_by_goal(goal.id)
+                if task is not None and task.budget:
+                    self._budgets[goal.id] = ResourceBudgetTracker.restore(
+                        BudgetSnapshot.model_validate(task.budget)
+                    )
+                    self.store.save_budget(goal.id, task.budget)
             context = self.contexts.get(goal.id)
             if context is None:
                 continue
@@ -698,7 +692,10 @@ class CognitiveKernel:
             self.store.save_context(goal_id, session_id, snapshot)
 
     def _persist_budget(self, goal_id: str, tracker: ResourceBudgetTracker) -> None:
-        self.store.save_budget(goal_id, tracker.snapshot.model_dump(mode="json"))
+        snapshot = tracker.snapshot.model_dump(mode="json")
+        self.store.save_budget(goal_id, snapshot)
+        if self.continuity is not None:
+            self.continuity.store.update_task_budget(goal_id, snapshot)
 
     def _task_state(self, goal_id: str) -> TaskState | None:
         if self.continuity is None:
@@ -733,15 +730,9 @@ class CognitiveKernel:
         if context is not None:
             self.continuity.record_context(context)
 
-    def _checkpoint(self, goal_id: str, reason: str) -> None:
+    def _checkpoint(self, reason: str) -> None:
         if self.continuity is None:
             return
-        tracker = self._budgets.get(goal_id)
-        if tracker is not None:
-            self.continuity.store.update_task_budget(
-                goal_id,
-                tracker.snapshot.model_dump(mode="json"),
-            )
         self.continuity.publish(reason=reason, kernel_id=self.state.kernel_id)
 
     def _fail_open(self, goal_id: str, reason: str) -> None:
@@ -758,7 +749,7 @@ class CognitiveKernel:
         except TaskTransitionError:
             return
         try:
-            self._checkpoint(goal_id, "execution_failed")
+            self._checkpoint("execution_failed")
         except Exception:  # noqa: BLE001
             return
 
@@ -814,18 +805,6 @@ class CognitiveKernel:
             resumed=resumed,
             artifacts=dict(artifacts or {}),
         )
-
-
-def _as_int(value: object) -> int:
-    if isinstance(value, bool):
-        return int(value)
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value)
-    if isinstance(value, str) and value.isdigit():
-        return int(value)
-    return 0
 
 
 def create_cognitive_kernel(

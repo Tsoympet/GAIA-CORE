@@ -44,9 +44,27 @@ starts:
   and similar names) are redacted before they are stored and again on recovery.
 - A second live process that holds the journal lock is not interrupted.
 
-Resume re-runs policy checks. A waiting task runs only when the same process
-holds a live grant for that goal's action fingerprint. A database row is not
-authorization.
+Both resume routes recheck the saved objective and capabilities before clearing
+an interrupt or changing the task. Capabilities that name permissions (such as
+`file.read`) must still be allowed by the live permission manager. Routing
+labels such as `reasoning` do not require a grant. This is a goal-level check:
+the goal does not identify a concrete file or tool target, so a scoped grant
+alone or a blanket grant with a newer denial is insufficient. A waiting task also
+requires the current process's approval for the action fingerprint; neither a
+stored approval event nor a new grant of a different permission suffices.
+
+A rerun keeps the counters already charged to this goal. Its limits are the
+minimum of the saved limits, the current runtime's configured limits, and any
+fields supplied in the optional `budget` request. Admission checks that the
+remaining allowance covers the deterministic plan's steps and model calls,
+its working context and memory writes, and that wall time remains. Actual
+elapsed time is still metered during execution. An existing exhaustion marker
+or a missing budget ledger prevents resume. With only a durable journal, the
+kernel restores the task's last recorded budget instead of creating a fresh one.
+
+A refused resume returns HTTP 409 with a reason; the goal, task, budget,
+pending interrupts, and execution history remain unchanged. Permission checks
+still write security audit entries. Retry after correcting the cause.
 
 ## Sessions
 

@@ -69,7 +69,7 @@ class PolicyCoordinator:
     def check_permission(
         self,
         permission: Permission,
-        resource: str = "*",
+        resource: str | None = "*",
         *,
         actor: str = "kernel",
     ) -> PolicyGateDecision:

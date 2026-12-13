@@ -86,7 +86,10 @@ Implement:
 - rollback to the last verified checkpoint.
 
 Read-only repository and process snapshots are recorded on schema v3. Resume
-refuses worktree, model, or tool-policy drift. Automatic migration onto a
+refuses worktree, model, or tool-policy drift. It also checks named permissions
+and remaining budget before changing execution state, including after a
+restart. Neither a saved approval nor a larger request restores authority or
+spent resources. Automatic migration onto a
 different model remains open.
 
 ### R3 — Memory Organism and Provenance Ledger

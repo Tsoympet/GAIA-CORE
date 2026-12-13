@@ -130,7 +130,7 @@ class PermissionManager:
     def check(
         self,
         permission: Permission,
-        resource: str,
+        resource: str | None,
         actor: str = "system",
         *,
         audit: bool = True,
@@ -139,13 +139,16 @@ class PermissionManager:
 
         ``audit=False`` is only for operator displays such as tool status.
         Action paths must keep the default so denials and grants are recorded.
+        For an unbound target (``None``), a scoped grant is insufficient and
+        a narrower denial after a blanket grant must not be bypassed.
         """
+        target = resource if resource is not None else "*"
         if self.kill_switch.enabled and permission in RISKY_PERMISSIONS:
             return self._record(
                 PermissionDecision(
                     allowed=False,
                     permission=permission,
-                    resource=resource,
+                    resource=target,
                     actor=actor,
                     reason="autonomy kill switch active",
                     requires_human_approval=True,
@@ -154,18 +157,13 @@ class PermissionManager:
                 audit=audit,
             )
 
-        matched = [
-            rule
-            for rule in self.rules
-            if rule.permission == permission
-            and fnmatch(resource, rule.resource_pattern)
-        ]
-        if not matched:
+        rule = self._matching_rule(permission, resource)
+        if rule is None:
             return self._record(
                 PermissionDecision(
                     allowed=False,
                     permission=permission,
-                    resource=resource,
+                    resource=target,
                     actor=actor,
                     reason="no matching allow rule",
                     requires_human_approval=(
@@ -175,7 +173,6 @@ class PermissionManager:
                 audit=audit,
             )
 
-        rule = matched[-1]
         requires_approval = (
             permission in RISKY_PERMISSIONS
             and not rule.human_approved
@@ -192,13 +189,37 @@ class PermissionManager:
             PermissionDecision(
                 allowed=allowed,
                 permission=permission,
-                resource=resource,
+                resource=target,
                 actor=actor,
                 reason=reason,
                 requires_human_approval=requires_approval,
             ),
             audit=audit,
         )
+
+    def _matching_rule(
+        self, permission: Permission, resource: str | None
+    ) -> PermissionRule | None:
+        seen: set[str] = set()
+        for rule in reversed(self.rules):
+            if rule.permission != permission:
+                continue
+            if resource is not None:
+                if fnmatch(resource, rule.resource_pattern):
+                    return rule
+                continue
+            # There is no concrete resource yet. Only a blanket allow can
+            # authorize the rerun, and only if no later exception restricts it.
+            if rule.resource_pattern in seen:
+                continue
+            seen.add(rule.resource_pattern)
+            if (
+                rule.resource_pattern == "*"
+                or not rule.allowed
+                or (permission in RISKY_PERMISSIONS and not rule.human_approved)
+            ):
+                return rule
+        return None
 
     def require(
         self,

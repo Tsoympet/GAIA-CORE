@@ -50,6 +50,9 @@ Delivered on this stack: read-only repository and process snapshots. A
 checkpoint records git HEAD, a redacted path list, and hashes of the model
 and tool policy. Resume is refused when those differ. The snapshot does not
 modify the worktree or switch models. Automatic model migration remains open.
+Before resuming, both kernel APIs check live permissions and the remaining
+resource budget. Recovery keeps prior charges; a resume request may tighten
+limits but cannot refill the budget.
 A desktop Continuity page can inspect, publish, verify, and follow a
 process-local event stream. Explicit
 session ids, user id, workspace id, creation time, and redacted metadata

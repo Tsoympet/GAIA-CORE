@@ -30,7 +30,7 @@ class CancelGoalRequest(BaseModel):
 
 
 class ResumeGoalRequest(BaseModel):
-    """Optional overrides when resuming an interrupted goal."""
+    """Optional metadata and tighter limits; a resume cannot increase the saved budget."""
 
     metadata: dict[str, Any] = Field(default_factory=dict)
     budget: ResourceBudget | None = None
@@ -231,14 +231,19 @@ async def resume_goal(
 ) -> dict[str, object]:
     """Resume an interrupted goal through another verified kernel run."""
     runtime = _runtime(request)
+    result = await _resume(runtime, goal_id, body)
+    return {"runtime_id": runtime.runtime_id, "result": result}
+
+
+async def _resume(
+    runtime: GaiaRuntime, goal_id: str, body: ResumeGoalRequest | None
+) -> dict[str, Any]:
     _require_permission(runtime, Permission.KERNEL_READ)
-    metadata = body.metadata if body is not None else {}
-    budget = body.budget if body is not None else None
     try:
         result = await runtime.kernel.resume(
             goal_id,
-            budget=budget,
-            metadata=metadata,
+            budget=body.budget if body else None,
+            metadata=body.metadata if body else None,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -249,10 +254,7 @@ async def resume_goal(
             status_code=500,
             detail="GAIA kernel resume failed",
         ) from exc
-    return {
-        "runtime_id": runtime.runtime_id,
-        "result": result.model_dump(mode="json"),
-    }
+    return result.model_dump(mode="json")
 
 
 @router.get("/interrupts")
@@ -619,17 +621,13 @@ async def list_task_runs(request: Request) -> dict[str, object]:
 
 
 @router.post("/continuity/tasks/{goal_id}/resume")
-async def resume_task(goal_id: str, request: Request) -> dict[str, object]:
+async def resume_task(
+    goal_id: str, request: Request, body: ResumeGoalRequest | None = None
+) -> dict[str, object]:
     """Resume an interrupted task or a waiting task with a live approval."""
     runtime = _runtime(request)
     _journal(request)
-    try:
-        result = await runtime.kernel.resume(goal_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return {"result": result.model_dump(mode="json")}
+    return {"result": await _resume(runtime, goal_id, body)}
 
 
 @router.post("/continuity/tasks/{goal_id}/approval")
