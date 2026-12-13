@@ -17,6 +17,7 @@ from gaia.security.field_cipher import (
     write_data_key,
 )
 from gaia.server.app import create_app
+from gaia.skills.cli import app as skills_app
 
 DEFAULT_CONTINUITY_DB = Path(".gaia/continuity.sqlite3")
 DEFAULT_ORGANISM_DB = Path(".gaia/organism.sqlite3")
@@ -25,6 +26,7 @@ DEFAULT_PHASE4_DB = Path(".gaia/phase4.sqlite3")
 
 app = typer.Typer(help="GAIA autonomous intelligence platform CLI.")
 app.add_typer(research_app, name="research")
+app.add_typer(skills_app, name="skills")
 console = Console()
 
 
@@ -75,6 +77,9 @@ def serve(
     repository_root: Path | None = None,
     phase4_db: Path = DEFAULT_PHASE4_DB,
     research_db: Path = DEFAULT_RESEARCH_DB,
+    skills_db: Path | None = None,
+    allow_skill: list[str] | None = None,
+    skill_trust_file: Path | None = None,
 ) -> None:
     """Run the GAIA API server with durable kernel, scoped memory, and facts."""
     import uvicorn
@@ -86,6 +91,9 @@ def serve(
         organism_path=organism_db,
         data_key=_load_data_key(data_key_file),
         repository_root=repository_root,
+        skills_db=skills_db,
+        allowed_skills=allow_skill or (),
+        skill_trust_file=skill_trust_file,
     )
     uvicorn.run(
         create_app(runtime, phase4_db=phase4_db, fact_db=fact_db, research_db=research_db),

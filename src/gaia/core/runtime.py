@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,8 @@ from gaia.organism.organism import MemoryOrganism
 from gaia.security.field_cipher import FieldCipher
 from gaia.security.permission_manager import Permission, PermissionManager
 from gaia.security.policy import SecurityPolicy, create_security_policy
+from gaia.skills.manifest import operator_keys
+from gaia.skills.registry import SkillRegistry, resource
 
 DEFAULT_KERNEL_DB_PATH = Path(".gaia/kernel.sqlite3")
 
@@ -88,6 +91,7 @@ class GaiaRuntime(BaseModel):
     event_bus: EventBus = Field(default_factory=EventBus)
     kernel_config: KernelConfig = Field(default_factory=KernelConfig)
     organism: MemoryOrganism | None = None
+    skills: SkillRegistry | None = None
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -156,6 +160,9 @@ def create_runtime(
     organism_path: Path | str | None = None,
     data_key: bytes | None = None,
     repository_root: Path | str | None = None,
+    skills_db: Path | None = None,
+    allowed_skills: Sequence[str] = (),
+    skill_trust_file: Path | None = None,
 ) -> GaiaRuntime:
     """Create the default GAIA runtime composition.
 
@@ -174,6 +181,17 @@ def create_runtime(
     security_policy = create_security_policy()
     permission_manager = PermissionManager()
     permission_manager.grant(Permission.KERNEL_READ, "*", "local kernel operator")
+    if (allowed_skills or skill_trust_file is not None) and skills_db is None:
+        raise ValueError("skill configuration requires skills_db")
+    for ref in allowed_skills:
+        permission_manager.grant(
+            Permission.SKILL_INVOKE, resource(ref), "operator enabled exact skill version",
+            human_approved=True,
+        )
+    skills = (
+        None if skills_db is None
+        else SkillRegistry(skills_db, permission_manager, operator_keys(skill_trust_file))
+    )
     admin_grant = (
         grant_local_kernel_admin
         if grant_local_kernel_admin is not None
@@ -247,6 +265,7 @@ def create_runtime(
         event_bus=event_bus,
         kernel_config=kernel_config,
         organism=organism,
+        skills=skills,
     )
     if continuity is not None:
         for persisted in continuity.store.list_sessions():

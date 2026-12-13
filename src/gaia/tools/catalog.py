@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from gaia.security.permission_manager import Permission, PermissionManager
+from gaia.skills.registry import SkillRegistry, resource
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,6 +16,7 @@ class ToolSpec:
     description: str
     execution: str
     permission: Permission | None = None
+    resource: str = "*"
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,11 +100,27 @@ _SPECS: tuple[ToolSpec, ...] = (
 class ToolCatalog:
     """Evaluate tool availability without executing a tool."""
 
-    def __init__(self, specs: tuple[ToolSpec, ...] = _SPECS) -> None:
+    def __init__(
+        self, specs: tuple[ToolSpec, ...] = _SPECS, *, skills: SkillRegistry | None = None
+    ) -> None:
         self.specs = specs
+        self.skills = skills
 
     def describe(self, permissions: PermissionManager) -> list[ToolStatus]:
-        return [self._status(spec, permissions) for spec in self.specs]
+        result = [self._status(spec, permissions) for spec in self.specs]
+        if self.skills is not None:
+            for ref in self.skills.catalog_refs():
+                target = resource(ref)
+                if not permissions.check(
+                    Permission.KERNEL_READ, target, actor="tool-status", audit=False
+                ).allowed:
+                    continue
+                spec = ToolSpec(
+                    target, "Verified local numeric citation counter.", "bounded_local",
+                    Permission.SKILL_INVOKE, target,
+                )
+                result.append(self._status(spec, permissions))
+        return result
 
     def status(self, permissions: PermissionManager) -> dict[str, object]:
         tools = self.describe(permissions)
@@ -127,7 +145,7 @@ class ToolCatalog:
             )
         decision = permissions.check(
             spec.permission,
-            "*",
+            spec.resource,
             actor="tool-status",
             audit=False,
         )

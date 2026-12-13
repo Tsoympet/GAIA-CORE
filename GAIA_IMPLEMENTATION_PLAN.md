@@ -106,6 +106,10 @@ Represent each project as a versioned knowledge structure containing objectives,
 
 ## R5 — Skill Registry and GAIA Forge
 
+Partial: [local skills](docs/architecture/local-skills.md) supports operator-approved
+installation, verification, inspection, exact-version invocation and durable
+revocation of signed declarative manifests. Forge and promotion remain open.
+
 Create immutable, signed, versioned skills with compatibility, permissions, evaluations, promotion states, and rollback targets.
 
 Forge may observe repeated workflows, generate candidate skills, test them in isolation, compare performance, and request approval. It may not promote its own output or change safety policy.
@@ -134,6 +138,10 @@ Complete the unique synthetic GAIA voice, local speech recognition, wake word, i
 Build the production Tauri/React workstation for tasks, graphs, projects, memory, evidence, models, agents, skills, research campaigns, dreaming, voice, permissions, security, resources, audit, and rollback.
 
 ## R9 — Secure tools and computer use
+
+Partial: a single pure citation-count operation accepts bounded text, checks
+live scoped permission and retains a retry-safe receipt. No arbitrary code,
+external tool adapters or computer use are enabled by this increment.
 
 Enable files, terminal, Python, browser, Git, GitHub, Docker, documents, spreadsheets, media, APIs, and CAD/CAE only through declared capabilities, sandboxes, resource limits, audit logs, dry-run support, confirmation gates, and rollback.
 

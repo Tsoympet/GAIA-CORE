@@ -37,10 +37,10 @@ A feature is not considered implemented merely because a route, class name, conf
 | Memory Organism | PARTIAL | Opt-in SQLite promotion pipeline, timeline records ordered by event time, non-factual identity approval, citation-based preference supersession, hybrid BM25 + character n-gram retrieval with a hashed derived index, and a desktop status/search/promotion page | Neural embeddings and calibrated confidence |
 | Evidence and Provenance Ledger | PARTIAL | Insert-only headers, body purge, checkpoint digest citations, optional field encryption | Signatures and cryptographic immutability |
 | Living Project Intelligence | MISSING | Workspace metadata only | Project graph for requirements, decisions, files, repositories, risks and versions |
-| Skill Registry | MISSING | No governed skill package format | Immutable versions, signatures, permissions, dependencies, tests and rollback |
+| Skill Registry | PARTIAL | [Bounded local v1](docs/architecture/local-skills.md): Ed25519 signatures, immutable versions, operator grants and restart-safe revocation | Dependencies, evaluation history, promotion, governed rollback and desktop management |
 | GAIA Forge | MISSING | No operational skill creation pipeline | Workflow discovery, candidate generation, sandbox evaluation and promotion review |
 | Research Laboratory | MISSING | No campaign manager | Baselines, hypotheses, branches, budgets, experiment ledger and paper-to-code review |
-| Tool runtime | MISSING | Tool names are routing metadata only | Typed adapters, sandboxing, dry-run, permissions, cancellation, audit and rollback |
+| Tool runtime | PARTIAL | Signed citation-count adapter, byte bounds, permission and kill-switch enforcement, idempotent invocation receipts | General sandboxed tools, dry-run, cancellation, resource quotas and rollback of side effects |
 | Computer use | MISSING | No production desktop/browser controller | Screen state, accessibility APIs, action confirmation, recovery and injection defense |
 | Retrieval and deep research | SCAFFOLDED | Research agent placeholder | Source connectors, provenance, citation graph, freshness and contradiction checks |
 | Multimodal vision | SCAFFOLDED | Agent and routing labels | Real local vision model, evidence storage, image/video pipelines and evaluation |

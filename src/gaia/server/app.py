@@ -20,6 +20,7 @@ from gaia.orchestrator.engine import OrchestrationPlan
 from gaia.research.store import DEFAULT_RESEARCH_DB, CampaignStore
 from gaia.server.deps import GaiaServices, get_services
 from gaia.server.routes import ROUTERS
+from gaia.tools import ToolCatalog
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,7 @@ def create_app(
         permissions=runtime.permission_manager,
         security_policy=runtime.security_policy,
         memory=memory,
+        tools=ToolCatalog(skills=runtime.skills),
     )
     app.dependency_overrides[get_services] = lambda: app.state.services
 

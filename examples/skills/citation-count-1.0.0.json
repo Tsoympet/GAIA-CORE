@@ -1,0 +1,12 @@
+{
+  "manifest": {
+    "schema": "gaia.skill.v1",
+    "id": "citation-count",
+    "version": "1.0.0",
+    "signer": "gaia-example-v1",
+    "operation": "citation.count",
+    "permission": "skill.invoke",
+    "max_input_bytes": 1024
+  },
+  "signature": "9f5b6d819d7e06650bcea580c26dc2feac49fbee0f6597ad9539fd23bde3acd8c82e27ce0904e5fd57c76232eb36c51e0ef88598eaae4cdc724d973368fed005"
+}
